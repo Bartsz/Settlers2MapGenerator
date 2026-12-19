@@ -27,7 +27,7 @@ func decodeMapRequirements(payload []byte) (MapRequirements, error) {
 	}
 	// Rotation is always enabled for five players. Legacy rotateResourceMasks input is ignored.
 	req.StartRadiusPercent = 55
-	req.MiningTerrainExpansion = 3
+	req.MiningTerrainExpansion = 1
 	if wire.StartRadiusPercent != nil {
 		req.StartRadiusPercent = *wire.StartRadiusPercent
 	}
