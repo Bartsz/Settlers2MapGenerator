@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"settlers2-final-go/API"
+	manip "settlers2-final-go/InternalMapManipulation"
 )
 
 func TestAPIAndEmbeddedStaticContracts(t *testing.T) {
@@ -53,6 +54,21 @@ func TestAPIAndEmbeddedStaticContracts(t *testing.T) {
 	h.ServeHTTP(w, invalid)
 	if w.Code != 422 || w.Body.Len() == 317577 {
 		t.Fatal("bad configuration downloaded incomplete SWD")
+	}
+}
+
+func TestPreviewMatchesFullGeneration(t *testing.T) {
+	req := parameters(6)
+	expected, err := manip.Generate(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previewBytes, err := manip.GeneratePreview(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(previewBytes, expected.Preview) {
+		t.Fatal("preview-only JSON differs from full generation preview")
 	}
 }
 

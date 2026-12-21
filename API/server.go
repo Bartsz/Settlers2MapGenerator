@@ -43,21 +43,31 @@ func NewHandler(static fs.FS) http.Handler {
 				http.Error(w, err.Error(), 400)
 				return
 			}
-			s, err := engine.Generate(data)
-			if err != nil {
-				http.Error(w, err.Error(), 422)
-				return
-			}
 			switch kind {
 			case "preview":
+				preview, err := engine.GeneratePreview(data)
+				if err != nil {
+					http.Error(w, err.Error(), 422)
+					return
+				}
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
-				_, _ = w.Write(s.Preview)
+				_, _ = w.Write(preview)
 			case "download":
+				s, err := engine.Generate(data)
+				if err != nil {
+					http.Error(w, err.Error(), 422)
+					return
+				}
 				w.Header().Set("Content-Type", "application/octet-stream")
 				size := binary.LittleEndian.Uint16(s.SWD[0x92c:])
 				w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="Settlers_%dx%d.swd"`, size, size))
 				_, _ = w.Write(s.SWD)
 			case "save":
+				s, err := engine.Generate(data)
+				if err != nil {
+					http.Error(w, err.Error(), 422)
+					return
+				}
 				var input domain.SaveAndRunRequest
 				_ = json.Unmarshal(data, &input)
 				size := binary.LittleEndian.Uint16(s.SWD[0x92c:])

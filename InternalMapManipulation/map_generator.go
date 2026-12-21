@@ -15,6 +15,10 @@ import (
 // seed-derived sequence. All attempts use the same requested capacities: no
 // resources are silently removed and a given seed always yields identical SWD.
 func UnifiedGenerate(req MapRequirements) (Snapshot, error) {
+	return unifiedGenerate(req, true)
+}
+
+func unifiedGenerate(req MapRequirements, includeSWD bool) (Snapshot, error) {
 	if err := req.Validate(); err != nil {
 		return Snapshot{}, err
 	}
@@ -28,7 +32,7 @@ func UnifiedGenerate(req MapRequirements) (Snapshot, error) {
 				candidate.Seed = v.Int63()
 			}
 		}
-		result, err := unifiedGenerateOnce(candidate)
+		result, err := unifiedGenerateOnce(candidate, includeSWD)
 		if err == nil {
 			return result, nil
 		}
@@ -37,7 +41,7 @@ func UnifiedGenerate(req MapRequirements) (Snapshot, error) {
 	return Snapshot{}, fmt.Errorf("could not place map features after %d attempts: %w", attempts, last)
 }
 
-func unifiedGenerateOnce(req MapRequirements) (Snapshot, error) {
+func unifiedGenerateOnce(req MapRequirements, includeSWD bool) (Snapshot, error) {
 	if err := req.Validate(); err != nil {
 		return Snapshot{}, err
 	}
@@ -323,11 +327,7 @@ func unifiedGenerateOnce(req MapRequirements) (Snapshot, error) {
 	if err := ReplicateShapes(m, placements, scatteredTrees, req.MapSymmetry, req.PlayableDiameter); err != nil {
 		return Snapshot{}, err
 	}
-	// 6. Heights are derived from the final, replicated terrain, NOT from
-	// source sector masks, so square mirrors and round sectors remain coherent.
-	RaiseMiningAreas(m, req.PlayableDiameter, req.MapSymmetry, req.LandLevel)
-	RaiseOuterMountains(m, req.PlayableDiameter, req.MapSymmetry, req.LandLevel, req.Seed)
-	// 7. Validate quantifiable resources in the final domain, before SWD serialization.
+	// 6. Validate quantifiable resources in the domain before height/SWD passes.
 	stats, e := collectDomainStats(m, req.MapSymmetry, req.PlayableDiameter, lakeN, lakeSize)
 	if e != nil {
 		return Snapshot{}, e
@@ -340,6 +340,17 @@ func unifiedGenerateOnce(req MapRequirements) (Snapshot, error) {
 			return Snapshot{}, fmt.Errorf("HQ at %d,%d obstructed", p.X, p.Y)
 		}
 	}
+	if !includeSWD {
+		raw, e := json.Marshal(makeDomainPreview(m, stats, descriptors, req))
+		if e != nil {
+			return Snapshot{}, e
+		}
+		return Snapshot{Preview: raw}, nil
+	}
+	// Heights are derived from the final, replicated terrain, NOT from
+	// source sector masks, so square mirrors and round sectors remain coherent.
+	RaiseMiningAreas(m, req.PlayableDiameter, req.MapSymmetry, req.LandLevel)
+	RaiseOuterMountains(m, req.PlayableDiameter, req.MapSymmetry, req.LandLevel, req.Seed)
 	native, err := ToSWD(m)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("export SWD: %w", err)
@@ -361,7 +372,6 @@ func unifiedGenerateOnce(req MapRequirements) (Snapshot, error) {
 	if e := validateStartingPositionsFromBytes(native, req.MapSymmetry); e != nil {
 		return Snapshot{}, e
 	}
-	// Preview uses the SAVED model after an SWD roundtrip, never a second simulation.
 	preview := makeDomainPreview(final, actual, descriptors, req)
 	raw, e := json.Marshal(preview)
 	if e != nil {

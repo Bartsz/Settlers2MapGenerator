@@ -14,8 +14,15 @@ A standalone, local-browser map generator for The Settlers II, with an editable 
 go run .
 go test ./...
 go vet ./...
-go build -o Settlers2_Generator .
+
+# Size-optimized release build (strips symbol table, DWARF, local paths, VCS metadata, and inlining):
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -gcflags="all=-l" -ldflags="-s -w" -o bin/Settlers2_Generator.exe .
 ```
+
+**Windows build script:** run `.\build.ps1` to produce a size-optimized `bin\Settlers2_Generator.exe` (~6.5 MB vs ~10.2 MB for a default `go build`). Optional switches:
+- `-GuiOnly` — adds `-H=windowsgui` to hide the console window on launch (disables CLI stdout/stderr).
+- `-KeepInlining` — omits `-gcflags="all=-l"` (~7.0 MB, preserves full inlining).
+- `-Upx` — runs `upx --best --lzma` if UPX is installed in `PATH` (typically compresses further to ~2–3 MB).
  
 The application also supports command-line operation: `go run . -help`. CLI handling lives in `InternalMapManipulation/cli.go`.
 
