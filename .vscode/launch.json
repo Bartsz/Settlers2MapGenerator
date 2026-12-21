@@ -8,6 +8,18 @@
             "mode": "debug",
             "program": "${workspaceFolder}",
             "cwd": "${workspaceFolder}"
+        },
+        {
+            "name": "Run Settlers II WASM (Node.js)",
+            "type": "node",
+            "request": "launch",
+            "program": "${workspaceFolder}/serve-wasm.js",
+            "args": [
+                "--open"
+            ],
+            "cwd": "${workspaceFolder}",
+            "preLaunchTask": "Build WASM",
+            "console": "integratedTerminal"
         }
     ]
 }

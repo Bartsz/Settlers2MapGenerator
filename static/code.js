@@ -86,6 +86,57 @@ applyDefaultSettings();
 syncSymmetryLimits();
 function params() { return { seed: Number($('seed').value) || 0, sym: Number($('sym').value), water: 13, lakes: Number($('g6').value), lakeSize: Number($('t6').value), mountain: 23, forest: Number($('forest').value), diameter: Number($('diameter').value), landLevel: Number($('landLevel').value), startRadiusPercent: Number($('startRadiusPercent').value), miningTerrainExpansion: Number($('miningTerrainExpansion').value), totals: names.map((_, i) => Number($('t' + i).value)), groups: names.map((_, i) => Number($('g' + i).value)), forestTiles: Number($('t5').value), forestGroups: Number($('g5').value), surfaceStoneGroups: Number($('g4').value), animals: Number($('t7').value), animalGroups: Number($('g7').value), emptyMountainTiles: Number($('t8').value), emptyMountainGroups: Number($('g8').value), variant: variants[current]?.map(a => a.count) || [], variantTypes: variants[current]?.map(a => a.type) || [] } }
 async function api(endpoint, p) { const r = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(p) }); if (!r.ok) throw Error('Server ' + r.status + ': ' + (await r.text()).slice(0, 350)); return r }
+let runtimeMode = null, wasmWorker = null, wasmReqId = 0;
+const wasmPending = new Map();
+async function detectRuntime() {
+  if (runtimeMode) return runtimeMode;
+  try {
+    const r = await fetch('static/settlers2.wasm', { method: 'HEAD' });
+    if (r.ok) {
+      runtimeMode = 'wasm';
+      const btn = $('saveRunBtn');
+      if (btn) btn.textContent = 'Download SWD';
+      return runtimeMode;
+    }
+  } catch (_) {}
+  runtimeMode = 'http';
+  return runtimeMode;
+}
+function callWasm(action, payloadObj) {
+  if (!wasmWorker) {
+    wasmWorker = new Worker('static/wasm_worker.js');
+    wasmWorker.onmessage = (e) => {
+      const entry = wasmPending.get(e.data.id);
+      if (!entry) return;
+      wasmPending.delete(e.data.id);
+      if (e.data.error) entry.reject(new Error(e.data.error));
+      else entry.resolve(e.data);
+    };
+    wasmWorker.onerror = (e) => {
+      for (const entry of wasmPending.values()) entry.reject(new Error(e.message || 'WASM worker error'));
+      wasmPending.clear();
+    };
+  }
+  const id = ++wasmReqId;
+  return new Promise((resolve, reject) => {
+    wasmPending.set(id, { resolve, reject });
+    wasmWorker.postMessage({ id, action, payload: JSON.stringify(payloadObj) });
+  });
+}
+async function generatePreviewData(p) {
+  if (await detectRuntime() === 'wasm') {
+    const res = await callWasm('preview', p);
+    return JSON.parse(res.preview);
+  }
+  return (await api('/api/map', p)).json();
+}
+async function generateSWDBlob(p) {
+  if (await detectRuntime() === 'wasm') {
+    const res = await callWasm('swd', p);
+    return new Blob([res.swd], { type: 'application/octet-stream' });
+  }
+  return (await api('/api/download', p)).blob();
+}
 function showGenerationError(message) {
   const el = $('generationError');
   el.textContent = message;
@@ -171,7 +222,7 @@ document.querySelectorAll('#resources input[type="number"]').forEach(input => {
     scheduleRangeRefresh(true);
   }, { passive: false });
 });
-async function refresh(reset = false) { if (working) { pendingRefresh = { reset: Boolean(pendingRefresh?.reset || reset) }; return; } working = true; $('status').textContent = 'Generating...'; try { let p = params(); if (reset) { p.variant = []; p.variantTypes = [] } let m = await (await api('/api/map', p)).json(); if (reset || !variants.length || clusters.length !== m.clusters.length) { clusters = m.clusters; variants = [clusters.map(c => ({ type: c.type, count: (c.count ?? c.capacity) }))]; current = 0 } else { clusters = clusters.map((c, i) => ({ ...c })) } last = m; previewParamsKey = JSON.stringify(params()); draw(m); drawTable(); $('status').textContent = 'Map ready.' + (m.issues?.length ? ' Warnings: ' + m.issues.join('; ') : ''); clearGenerationError(); return true } catch (e) { $('status').textContent = ''; showGenerationError('Error: ' + e.message); return false } finally { working = false; if (pendingRefresh) { const next = pendingRefresh; pendingRefresh = null; refresh(next.reset); } } }
+async function refresh(reset = false) { if (working) { pendingRefresh = { reset: Boolean(pendingRefresh?.reset || reset) }; return; } working = true; $('status').textContent = 'Generating...'; try { let p = params(); if (reset) { p.variant = []; p.variantTypes = [] } let m = await generatePreviewData(p); if (reset || !variants.length || clusters.length !== m.clusters.length) { clusters = m.clusters; variants = [clusters.map(c => ({ type: c.type, count: (c.count ?? c.capacity) }))]; current = 0 } else { clusters = clusters.map((c, i) => ({ ...c })) } last = m; previewParamsKey = JSON.stringify(params()); draw(m); drawTable(); $('status').textContent = 'Map ready.' + (m.issues?.length ? ' Warnings: ' + m.issues.join('; ') : ''); clearGenerationError(); return true } catch (e) { $('status').textContent = ''; showGenerationError('Error: ' + e.message); return false } finally { working = false; if (pendingRefresh) { const next = pendingRefresh; pendingRefresh = null; refresh(next.reset); } } }
 const depositColors = ['#000000', '#272727', '#eb6434', '#ffd34a', '#b77aff', '#f4f4e8', '#25d9ff', '#ff75ba'];
 const depositNames = ['', 'Coal', 'Iron', 'Gold', 'Granite (Mine)', 'Surface Stones', 'Fish', 'Wildlife'];
 $('legend').innerHTML = depositNames.slice(1).map((n, i) => `<span class="legend-item"><i class="swatch" style="background:${depositColors[i + 1]}"></i>${n}</span>`).join('') + '<span class="legend-item"><i class="swatch" style="background:#184a23"></i>Forest with Wildlife</span>' + '<span class="legend-item"><i class="swatch" style="background:transparent;border-style:dashed"></i>No Deposit</span>';
@@ -276,7 +327,7 @@ function openDrawer() { $('drawer').classList.add('show'); $('shade').classList.
 function drawTable() { if (!clusters.length) return; const escapeHTML = s => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'); let h = '<table><thead><tr><th>Variant</th>' + clusters.map((c, i) => `<th>Cluster ${i + 1}<div class="tiny">${names[c.type]}<br>max ${c.capacity}</div></th>`).join('') + '</tr></thead><tbody>'; variants.forEach((variant, r) => { h += `<tr class="${r === current ? 'active' : ''}"><td><label><input type="radio" name="variant" ${r === current ? 'checked' : ''} onchange="pick(${r})"> ${r + 1}</label></td>` + variant.map((entry, i) => `<td><select aria-label="Cluster type" onchange="setType(${r},${i},this.value)">${names.map((n, k) => `<option value="${k}" ${entry.type === k ? 'selected' : ''} ${((k === 4) != (clusters[i].type === 4)) ? 'disabled' : ''}>${escapeHTML(n)}</option>`).join('')}</select><div><input aria-label="Tile count" type="number" min="0" max="${clusters[i].capacity}" value="${entry.count}" onchange="setAmount(${r},${i},this.value)"> / ${clusters[i].capacity}</div></td>`).join('') + '</tr>' }); $('variantTable').innerHTML = h + '</tbody></table>'; }
 function pick(i) { current = i; applyVariant() } function setType(r, i, v) { variants[r][i].type = Number(v); drawTable(); if (r === current) refresh() } function setAmount(r, i, v) { variants[r][i].count = Math.max(0, Math.min(clusters[i].capacity, Number(v) || 0)); drawTable(); if (r === current) refresh() } function addVariant() { if (!variants.length) return; variants.push(variants[current].map(v => ({ ...v }))); current = variants.length - 1; drawTable() } function applyVariant() { refresh(); drawTable() }
 function newMap() { $('seed').value = Math.floor(Math.random() * 2147483647); refresh(true) }
-async function downloadSWD() { try { if (working) throw Error('Generation is still in progress'); if (!last || previewParamsKey !== JSON.stringify(params())) { const ok = await refresh(); if (!ok) throw Error('Could not update preview — export cancelled') } let response = await api('/api/download', params()); let blob = await response.blob(); saveBlob(blob, 'Settlers_' + $('seed').value + '_' + $('sym').value + 'p_' + $('diameter').value + 'x' + $('diameter').value + '_D' + $('diameter').value + '_H' + $('landLevel').value + '.swd'); $('status').textContent = 'SWD saved from the displayed preview.' } catch (e) { showGenerationError('Export error: ' + e.message) } }
+async function downloadSWD() { try { if (working) throw Error('Generation is still in progress'); if (!last || previewParamsKey !== JSON.stringify(params())) { const ok = await refresh(); if (!ok) throw Error('Could not update preview — export cancelled') } let blob = await generateSWDBlob(params()); saveBlob(blob, 'Settlers_' + $('seed').value + '_' + $('sym').value + 'p_' + $('diameter').value + 'x' + $('diameter').value + '_D' + $('diameter').value + '_H' + $('landLevel').value + '.swd'); $('status').textContent = 'SWD saved from the displayed preview.' } catch (e) { showGenerationError('Export error: ' + e.message) } }
 function saveBlob(blob, name) { let url = URL.createObjectURL(blob); let a = document.createElement('a'); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 3000) }
 function saveProject() { saveBlob(new Blob([JSON.stringify({ version: 3, settings: params(), clusters, variants, current }, null, 2)], { type: 'application/json' }), 'Settlers_project_' + $('seed').value + '.json') }
 async function loadProject(e) {
@@ -288,6 +339,7 @@ async function loadProject(e) {
 refresh(true);
 
 async function saveAndRun() {
+  if (await detectRuntime() === 'wasm') return downloadSWD();
   try {
     if (working) throw Error('Generation is still in progress');
     if (!last || previewParamsKey !== JSON.stringify(params())) { const ok = await refresh(); if (!ok) throw Error('Cannot save an invalid map'); }

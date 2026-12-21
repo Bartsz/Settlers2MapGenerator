@@ -19,10 +19,12 @@ go vet ./...
 CGO_ENABLED=0 go build -trimpath -buildvcs=false -gcflags="all=-l" -ldflags="-s -w" -o bin/Settlers2_Generator.exe .
 ```
 
-**Windows build script:** run `.\build.ps1` to produce a size-optimized `bin\Settlers2_Generator.exe` (~6.5 MB vs ~10.2 MB for a default `go build`). Optional switches:
+**Windows build script (local console app):** run `.\build.ps1` to produce a size-optimized `bin\Settlers2_Generator.exe` (~6.5 MB vs ~10.2 MB for a default `go build`). Optional switches:
 - `-GuiOnly` — adds `-H=windowsgui` to hide the console window on launch (disables CLI stdout/stderr).
 - `-KeepInlining` — omits `-gcflags="all=-l"` (~7.0 MB, preserves full inlining).
 - `-Upx` — runs `upx --best --lzma` if UPX is installed in `PATH` (typically compresses further to ~2–3 MB).
+
+**WebAssembly / GitHub Pages build:** run `.\build-wasm.ps1` to produce a static bundle in `dist/` (`index.html` + `static/settlers2.wasm`, `wasm_exec.js`, `wasm_worker.js`, `code.js`, `styles.css`). The same frontend auto-detects `static/settlers2.wasm`, runs the Go engine in a Web Worker, and switches the `Save and Run` button to `Download SWD`. A ready-to-use GitHub Actions workflow is included at `.github/workflows/pages.yml`.
  
 The application also supports command-line operation: `go run . -help`. CLI handling lives in `InternalMapManipulation/cli.go`.
 

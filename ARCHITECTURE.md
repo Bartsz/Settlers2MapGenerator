@@ -22,6 +22,8 @@
 
 `main.go` embeds `static/` files with Go's `//go:embed` mechanism. When run without arguments, it binds `API/server.go` to an ephemeral loopback port (`127.0.0.1:0`) and opens the browser on Windows; when run with CLI flags, it delegates to `InternalMapManipulation.ExportFromCLI()`, which uses the same `Generate` pipeline.
 
+For static browser hosting (e.g., GitHub Pages), `cmd/wasm/main.go` (`//go:build js && wasm`) compiles the same `InternalMapManipulation` engine to `static/settlers2.wasm` without `net/http` or OS dependencies, invoked via `static/wasm_worker.js`. `static/code.js` auto-detects whether `static/settlers2.wasm` is present and switches between loopback HTTP API calls (`Save and Run` enabled) and the local Web Worker (`Download SWD`).
+
 ## Generation pipeline
 
 `UnifiedGenerate` runs a linear, domain-first pipeline and retries up to **36 attempts** with a deterministic seed-derived sequence (`rand.New(rand.NewSource(req.Seed))`) for crowded but feasible configurations. All attempts preserve the full requested capacities. Each attempt (`unifiedGenerateOnce`) executes:

@@ -429,3 +429,4 @@ FodyWeavers.xsd
 Settlers2_Generator
 Settlers2_Generator.exe
 __debug_bin.exe
+dist/
