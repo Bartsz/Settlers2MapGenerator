@@ -20,28 +20,35 @@
 
 `DomainModel` does not depend on the HTTP API or binary SWD codec. Its `[y][x]` layers contain heights, logical textures, resource types and amounts, wildlife, start points and auxiliary information needed for fidelity. `TextureTriangles` preserves the two triangle texture layers in the native format; representing them as one tile enum alone would lose information. Raw headers/layers are retained when importing existing SWD files to support lossless details not represented in a logical enum. Creating a fresh `MapData` does **not** generate SWD bytes.
 
-The executable embeds `static/` files with Go's `//go:embed` mechanism, and `API/server.go` exposes them on loopback HTTP alongside the map endpoints.
+`main.go` embeds `static/` files with Go's `//go:embed` mechanism. When run without arguments, it binds `API/server.go` to an ephemeral loopback port (`127.0.0.1:0`) and opens the browser on Windows; when run with CLI flags, it delegates to `InternalMapManipulation.ExportFromCLI()`, which uses the same `Generate` pipeline.
 
 ## Generation pipeline
 
-1. **Decode and validate:** Convert the flat JSON request to `MapRequirements`. Validate player count, physical size, parity, resource counts, lake settings, seed-dependent parameters, height mode and mining terrain expansion.
-2. **Create the map:** Allocate `MapData` at the requested size rather than using an implicit 150×150 backing array. Use even dimensions for 2/4 players, odd dimensions for 3/5/6; square and circular playable regions are generated differently.
-3. **Place HQs:** Choose a starting point for the source player. For circular maps, use a user-selected 10–90% radius and angular offset within ±10% of the 360°/players sector. Validate usable land and reserve three hex steps of immediate HQ clearance.
-4. **Generate masks:** `GenerateShape` / `GenerateShapeForPlayers` produces connected, odd-sided `[][]bool` footprints. Lake, mineral, grouped forest, stone, wildlife and empty-mountain placement share this shape-generation approach. Square layouts use a four-direction connected shape where necessary to preserve connectivity after reflection.
-5. **Validate and embed:** `ValidatePlacement` and the dedicated `Embed*` operations place masks onto the appropriate logical layers. Mineral cluster cores remain reserved separately from their terrain halo. `MineralTerrainMask` expands mountain texture by 0–8 full hex-neighbor rings (default 3) around the entire cluster capacity; variants do not change this texture. Empty mountains create resource-free mining terrain. Surface stones receive rocky ground. Wildlife is only placed where forest clusters provide usable cells.
-6. **Fill vacant meadow:** Apply the additional tree-fill rate, avoiding protected or ineligible cells.
-7. **Replicate the source sector:** `ReplicateShapes` uses the mirror algorithm for 2/4 and circular replication for 3/5/6. All other sectors derive from the same source placements; they are not independently randomized.
-8. **Adjust heights:** `RaiseMiningAreas` raises mining and empty-mountain footprints to height 6 with a two-cell inward transition (for base land height 1). `RaiseOuterMountains` raises land outside the circular playable area to heights 12–20 using a four-cell transition and seeded noise. Height smoothing constrains adjacent hex differences.
-9. **Validate balance:** Compute per-player resource counts on the completed map; detect lake count, cell-count, connectedness or placement violations and fail if the map cannot satisfy requirements.
-10. **Serialize:** `ToSWD` writes the `WORLD_V1.0` header, 14 native data layers and HQ object markers, then checks the resulting SWD structure. `MapDataFromSWD` decodes the result for preview and final balance statistics.
+`UnifiedGenerate` runs a linear, domain-first pipeline and retries up to **36 attempts** with a deterministic seed-derived sequence (`rand.New(rand.NewSource(req.Seed))`) for crowded but feasible configurations. All attempts preserve the full requested capacities. Each attempt (`unifiedGenerateOnce`) executes:
+
+1. **Decode and validate:** Convert the flat `LegacyMapRequest` JSON to `MapRequirements` (defaults: size `109` for 3/5/6p or `108` for 2/4p, `StartRadiusPercent: 55`, `MiningTerrainExpansion: 1`, `LandLevel: 1`). Validate player count (`2–6`), physical size (`64–140`), parity, resource counts (`0–1000` tiles, `0–40` clusters), lake settings (`0–10` lakes of `1–120` tiles), start radius (`10–90%`), forest fill (`0–85%`), height mode (`1`, `40`, `100`), mining terrain expansion (`0–8`), and variant arrays.
+2. **Create the map:** Allocate `MapData` at the requested `MapSize × MapSize` via `NewMapData`, initialize land heights to `LandLevel`, and mark tiles outside the circular playable area (for 3/5/6 players) as `TextureMountain`. Square layouts use even dimensions (2/4 players); circular layouts use odd dimensions (3/5/6 players).
+3. **Place HQs:** Choose a starting point for the source player via `chooseOrigin`. For circular maps, sample at the user-selected 10–90% radius with an angular offset within ±10% of the 360°/players sector; for square maps, sample uniformly within the source half/quarter with a 5-cell margin. Replicate to all player HQs via `RotatePointSized`, verifying playable land, 4-cell map-edge margins, and sector ownership, and reserve three hex steps of immediate HQ clearance (four hex steps for mines and surface stones).
+4. **Generate masks:** `GenerateShape` / `GenerateShapeForPlayers` produces connected, odd-sided `[][]bool` footprints. Lake, mineral, empty-mountain, grouped-forest, surface-stone and wildlife placement share this shape-generation approach. Square layouts (2/4 players) use 4-direction connectivity so shapes stay connected after reflection.
+5. **Validate and embed (source sector):** `ValidatePlacement` and the dedicated `Embed*` operations place masks onto the logical layers in order:
+   - **Lakes:** Placed first with fish (strength 7) on every 4th cell; square modes keep a 1-cell land buffer along reflection seams and 8-neighbor lake separation so mirrored lakes cannot merge.
+   - **Minerals and surface stones:** Mineral cluster cores remain reserved at full capacity separately from their terrain halo. `MineralTerrainMask` expands mountain texture by 0–8 full hex-neighbor rings (**default 1**) around the entire cluster capacity; active variants (`ConnectedPrefixForPlayers`) change ore type/count without altering terrain. Surface stones receive `TextureRocky` ground.
+   - **Empty mountains:** Resource-free connected `TextureMountain` clusters.
+   - **Grouped forests:** Connected tree clusters (`EmbedForest`).
+6. **Fill vacant meadow:** Apply the `WoodsFillInRate` scatter pass on eligible unoccupied meadow cells in the source sector, recording scattered tree positions for replication.
+7. **Place wildlife:** Embed wildlife clusters (`chooseAnimalPlacement` / `EmbedAnimals`) strictly inside already-placed contiguous grouped forest clusters and outside the 3-hex HQ clear zone.
+8. **Replicate the source sector:** `ReplicateShapes` copies the source sector to all other players using literal matrix mirroring for 2/4 players and circular replication for 3/5/6 players (including scattered trees, with nearest-hex relocation on raster collision). Other sectors derive from the same source placements rather than independent randomization.
+9. **Adjust heights:** `RaiseMiningAreas` raises playable mining and empty-mountain footprints via inward BFS (4-neighbor for 2/4p, 6-neighbor for 3/5/6p) to `landLevel + min(5, 2*(distance+1))` (a two-cell transition reaching height 6 for base land height 1). `RaiseOuterMountains` raises land outside the circular playable area (3/5/6p) toward heights 12–20 (for base level 1) using a four-cell ramp and bilinearly interpolated seeded noise (`smoothMountainNoise`). For `landLevel == 1`, `LimitNeighbourSlopes` constrains adjacent hex height differences to at most 5 units.
+10. **Validate balance:** Before serialization, `collectDomainStats` and `validateParity` verify per-player equality across all resources, connected lake count/size/sector containment, fish-in-water, and unobstructed HQs; any violation fails the attempt.
+11. **Serialize and round-trip preview:** `ToSWD` converts `MapData` via `ToLayers` (recomputing Gouraud shading on layer 12, rebuilding land/water areas on layer 13 and header `0x5c–0x926`, and validating HQ markers) and encodes the `WORLD_V1.0` bytes via `encodeSWD`. `validateSWDDimensions` and `MapDataFromSWD` then decode the exported bytes, re-verify balance parity and starting positions, and build the preview JSON (`makeDomainPreview`) from the round-tripped model.
 
 ## Replication modes
 
 | Players | Active strategy | Constraints |
 |---|---|---|
-| 2 | Copy the right source half to the opposite half with both coordinate axes reflected | Literal matrix copying; square playable area |
-| 4 | Reflect a source quarter to a half, then the resulting half to the full map | Literal matrix copying; square playable area and horizontal/vertical sector boundaries |
-| 3 | Rotate centers in raw X/Y, and rotate local source hex-cell offsets in 60° increments | Exact **local** hex transformation; not a globally exact X/Y rotation |
+| 2 | Copy the right source half (`x >= n/2`) to the left half with both coordinate axes reflected (`(x, y) -> (n-1-x, n-1-y)`) | Literal matrix copying; square playable area |
+| 4 | Reflect the bottom-right source quarter horizontally to the bottom-left, then reflect the bottom half vertically to the top half | Literal matrix copying; square playable area and horizontal/vertical sector boundaries |
+| 3 | Rotate centers in raw X/Y, and rotate local source hex-cell offsets in 120° (2×60°) increments | Exact **local** hex transformation; not a globally exact X/Y rotation |
 | 5 | Rotate placement centers by `n × 72°` in X/Y **and the entire mask by `n × 72°`**, then rasterize, repair and validate | Whole-mask rotation is mandatory; no old path or UI selector |
 | 6 | Rotate centers in raw X/Y, and local hex offsets by multiples of 60° | Exact local hex transform combined with approximate global positioning |
 
@@ -51,20 +58,20 @@ The legacy API field `rotateResourceMasks` is deliberately ignored, regardless o
 
 ## Geometry, previews and terrain
 
-- The circular playable region is a circle in **raw X/Y coordinates**. The optional `Hexagonal Projection` view (`q+r/2`, `r×sqrt(3)/2`) is visualization only and can make that circle look elliptical. Generated map geometry and SWD bytes remain unchanged.
+- The circular playable region is a circle in **raw X/Y coordinates**. The optional `Hexagonal Projection` view (`q+r/2`, `r×sqrt(3)/2`, enabled only for circular 3/5/6-player modes) is visualization only and can make that circle look elliptical. Generated map geometry and SWD bytes remain unchanged.
 - Rectangular source sampling for 2/4 players uses the available square map area, rather than constraining it to a circle. Lakes are kept separated across mirrored sector seams.
 - Minerals cannot overlap, although resource-free outer mountain texture can overlap between nearby mining regions. New mining sites are sampled without the old preference to maximize overlap with existing mountain ground.
 - The default land height is 1, water height is 0; levels 40 and 100 remain selectable for older maps. The height-100 setting is experimental.
-- The preview canvas offers Terrain, Terrain + Deposits and Deposits Only. Forest cells containing wildlife use a dark green preview color. The preview and comparison table are derived from the exported SWD data, not from a separate generator.
+- The preview canvas (720×720) offers Terrain, Terrain + Deposits and Deposits Only (defaulting to Terrain in `DEFAULT_SETTINGS`). Forest cells containing wildlife use a dark green preview color. The preview and comparison table are derived from the exported SWD data, not from a separate generator.
 - A generation error is displayed in a non-dismissible, high-contrast red `<div>` at the top-middle of the center preview panel (~10rem from its top) and clears on the next successful generation.
 
 ## SWD format and APIs
 
-The codec writes a **2352-byte header**, followed by 14 blocks each containing a 16-byte descriptor and `width × height` payload bytes, and a final byte. Both the header and blocks encode the selected dimensions. Player HQ positions and relevant object markers are serialized together.
+The codec writes a **2352-byte header**, followed by 14 blocks each containing a 16-byte descriptor and `width × height` payload bytes, and a final `0xff` end marker. Both the header (`0x1e`, `0x20`, `0x92c`, `0x92e`) and block descriptors encode the selected dimensions. Player HQ positions and relevant object markers are serialized together, and `rebuildAreasSized` rebuilds land/water area descriptors (up to 250 separate bodies) when terrain changes.
 
-Relevant implementation files: `swd_codec.go`, `swd_codec_type.go`, `swd_validation.go`, `swd_areas.go`, `model_adapter.go`. Reference: https://settlers2.net/documentation/world-map-file-format-wldswd/ . External compatibility with The Settlers II: 10th Anniversary editor has not been verified in this environment.
+Relevant implementation files: `swd_codec.go`, `swd_codec_type.go`, `swd_validation.go`, `swd_areas.go`, `swd_compatibility.go`, `model_adapter.go`. Reference: https://settlers2.net/documentation/world-map-file-format-wldswd/ . External compatibility with The Settlers II: 10th Anniversary editor has not been verified in this environment.
 
-`API/server.go` exposes `POST /api/map`, `POST /api/download` and `POST /api/save-and-run`. `Save and Run` writes an atomic replacement under the host machine's Downloads directory, then attempts OS-associated opening of `.swd`; a launch failure is reported to the client. The browser cannot choose an arbitrary server filesystem path.
+`API/server.go` serves `GET /` and `GET /static/` alongside `POST /api/map`, `POST /api/download` and `POST /api/save-and-run` (with a 1 MiB request body limit, loopback-only `Host` enforcement, and same-origin `Origin` checks). `Save and Run` writes an atomic replacement under the host machine's Downloads directory, then attempts OS-associated opening of `.swd`; a launch failure is reported to the client. The browser cannot choose an arbitrary server filesystem path. `InternalMapManipulation/cli.go` provides an optional CLI exporter (`-out <file.swd>`) using the same `Generate` pipeline.
 
 ## Testing, reproducibility and non-goals
 
