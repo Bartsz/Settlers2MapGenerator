@@ -105,7 +105,7 @@ func TestSaveAndRunWritesDownloadsAndOpensAssociatedApp(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil {
 		t.Fatal(err)
 	}
-	want := filepath.Join(root, "Downloads", "Settlers_123456_2p_108x108.swd")
+	want := filepath.Join(root, "Downloads", "Settlers_123456_2p_108x124.swd")
 	if answer.Path != want || answer.Status != "saved" {
 		t.Fatalf("wrong result %+v", answer)
 	}

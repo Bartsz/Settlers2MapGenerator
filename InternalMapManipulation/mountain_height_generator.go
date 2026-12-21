@@ -2,32 +2,26 @@ package internalmapmanipulation
 
 import (
 	"math"
+
 	domain "settlers2-final-go/DomainModel"
 )
 
-// RaiseMiningAreas is applied after sector replication. Every connected
-// mountain patch within the playable area has a two-cell inward transition:
-// boundary=land+2, next=land+4, core=land+5 (level 6 for flat level 1).
-// It applies equally to ore and deliberately empty mountain patches.
-func RaiseMiningAreas(m *domain.MapData, diameter, players, landLevel int) {
-	dirs := hexNeighbors[:]
-	if players == 2 || players == 4 {
-		dirs = hexNeighbors[:4]
-	}
+// RaiseMiningAreas is applied after sector replication using true odd-r hex
+// neighbourhood. Every connected mountain patch within the playable area has a
+// two-cell inward transition: boundary=land+2, next=land+4, core=land+5.
+func RaiseMiningAreas(m *domain.MapData, players, landLevel int) {
 	distances := make([][]int, m.Height)
 	queue := make([]Point, 0, m.Width*m.Height)
 	for y := 0; y < m.Height; y++ {
 		distances[y] = make([]int, m.Width)
 		for x := 0; x < m.Width; x++ {
-			if !playable(x, y, diameter, players) || m.Textures[y][x] != domain.TextureMountain {
+			if !playablePoint(x, y, m.Width, m.Height, players) || m.Textures[y][x] != domain.TextureMountain {
 				distances[y][x] = -1
 				continue
 			}
-			// A land cell at the edge of mountain texture is transition level 1.
 			boundary := false
-			for _, d := range dirs {
-				xx, yy := x+d[0], y+d[1]
-				if xx < 0 || yy < 0 || xx >= m.Width || yy >= m.Height || m.Textures[yy][xx] != domain.TextureMountain || !playable(xx, yy, diameter, players) {
+			for _, np := range domain.OddRNeighbors(Point{X: x, Y: y}) {
+				if np.X < 0 || np.Y < 0 || np.X >= m.Width || np.Y >= m.Height || m.Textures[np.Y][np.X] != domain.TextureMountain || !playablePoint(np.X, np.Y, m.Width, m.Height, players) {
 					boundary = true
 					break
 				}
@@ -42,13 +36,12 @@ func RaiseMiningAreas(m *domain.MapData, diameter, players, landLevel int) {
 	}
 	for head := 0; head < len(queue); head++ {
 		p := queue[head]
-		for _, d := range dirs {
-			x, y := p.X+d[0], p.Y+d[1]
-			if x < 0 || y < 0 || x >= m.Width || y >= m.Height || distances[y][x] != -2 {
+		for _, np := range domain.OddRNeighbors(p) {
+			if np.X < 0 || np.Y < 0 || np.X >= m.Width || np.Y >= m.Height || distances[np.Y][np.X] != -2 {
 				continue
 			}
-			distances[y][x] = distances[p.Y][p.X] + 1
-			queue = append(queue, Point{X: x, Y: y})
+			distances[np.Y][np.X] = distances[p.Y][p.X] + 1
+			queue = append(queue, np)
 		}
 	}
 	for y := 0; y < m.Height; y++ {
@@ -65,25 +58,25 @@ func RaiseMiningAreas(m *domain.MapData, diameter, players, landLevel int) {
 	}
 }
 
-// RaiseOuterMountains shapes ONLY the inaccessible ring for round maps.
-// Four terrain cells form a smooth ramp towards levels 12..20 on the default
-// level-1 landscape. Coarse bilinearly interpolated noise avoids height spikes
-// and does not depend on iteration order or on the placement RNG.
-func RaiseOuterMountains(m *domain.MapData, diameter, players, landLevel int, seed int64) {
+// RaiseOuterMountains shapes ONLY the inaccessible outer belt for circular maps
+// using exact physical hexagonal radius from MapCenterHex.
+func RaiseOuterMountains(m *domain.MapData, players, landLevel int, seed int64) {
 	if players == 2 || players == 4 {
 		return
 	}
-	centre := float64(diameter-1) / 2
+	center := domain.MapCenterHex(m.Width, m.Height)
+	radius := float64(domain.CircularRadius(m.Width))
 	for y := 0; y < m.Height; y++ {
 		for x := 0; x < m.Width; x++ {
-			if playable(x, y, diameter, players) {
+			h := domain.HexFromOddR(x, y)
+			if playableHex(h, m.Width, m.Height, players) {
 				continue
 			}
-			dist := math.Hypot(float64(x)-centre, float64(y)-centre) - centre
-			// A height increment of at most ~3 per node across four transition rings.
+			dist := math.Sqrt(float64(domain.HexRadiusSq(h, center))) - radius
 			rise := math.Min(11, math.Max(0, (dist+1)*2.75))
 			if dist >= 3 {
-				noise := smoothMountainNoise(float64(x), float64(y), seed)
+				px, py := domain.HexToPixel(h)
+				noise := smoothMountainNoise(px, py, seed)
 				rise += noise * math.Min(1, math.Max(0, (dist-3)/3))
 			}
 			level := landLevel + int(math.Round(rise))
@@ -93,18 +86,13 @@ func RaiseOuterMountains(m *domain.MapData, diameter, players, landLevel int, se
 			m.Heights[y][x] = byte(level)
 		}
 	}
-	// The SWD editor tolerates a maximum of five height units between
-	// neighbouring hex nodes. The 4-ring slope plus a diagonal step and
-	// correlated noise can occasionally exceed that bound by one unit.
-	// Lower only local high points, never raise water or the playable ground.
-	// Legacy experimental levels 40/100 retain their original water handling.
 	if landLevel == 1 {
 		LimitNeighbourSlopes(m, 5)
 	}
 }
 
-// LimitNeighbourSlopes removes accidental cliffs after all terrain passes.
-// Heights only decrease, so the result is deterministic and terminates.
+// LimitNeighbourSlopes removes accidental cliffs across true odd-r hex
+// neighbours so the SWD editor's max-5 slope rule holds everywhere.
 func LimitNeighbourSlopes(m *domain.MapData, maximum int) {
 	if maximum < 1 {
 		return
@@ -114,12 +102,11 @@ func LimitNeighbourSlopes(m *domain.MapData, maximum int) {
 		for y := 0; y < m.Height; y++ {
 			for x := 0; x < m.Width; x++ {
 				h := int(m.Heights[y][x])
-				for _, d := range hexNeighbors {
-					nx, ny := x+d[0], y+d[1]
-					if nx < 0 || ny < 0 || nx >= m.Width || ny >= m.Height {
+				for _, np := range domain.OddRNeighbors(Point{X: x, Y: y}) {
+					if np.X < 0 || np.Y < 0 || np.X >= m.Width || np.Y >= m.Height {
 						continue
 					}
-					if limit := int(m.Heights[ny][nx]) + maximum; h > limit {
+					if limit := int(m.Heights[np.Y][np.X]) + maximum; h > limit {
 						h = limit
 					}
 				}

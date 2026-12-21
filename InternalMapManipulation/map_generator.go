@@ -9,11 +9,8 @@ import (
 	domain "settlers2-final-go/DomainModel"
 )
 
-// UnifiedGenerate is a linear, domain-first pipeline. No SWD binary data is
-// written until geometry, all resource masks and symmetry are finalized.
-// UnifiedGenerate retries crowded but feasible configurations with a stable
-// seed-derived sequence. All attempts use the same requested capacities: no
-// resources are silently removed and a given seed always yields identical SWD.
+// UnifiedGenerate is a linear, domain-first pipeline running natively on the
+// Settlers II hexagonal lattice (axial Hex with odd-r SWD storage).
 func UnifiedGenerate(req MapRequirements) (Snapshot, error) {
 	return unifiedGenerate(req, true)
 }
@@ -45,101 +42,88 @@ func unifiedGenerateOnce(req MapRequirements, includeSWD bool) (Snapshot, error)
 	if err := req.Validate(); err != nil {
 		return Snapshot{}, err
 	}
-	m, err := NewMapData(req.MapSize, req.MapSize, req.MapSymmetry)
+	width, height := domain.MapDimensions(req.PlayableDiameter, req.MapSymmetry)
+	m, err := NewMapData(width, height, req.MapSymmetry)
 	if err != nil {
 		return Snapshot{}, err
 	}
 	for y := 0; y < m.Height; y++ {
 		for x := 0; x < m.Width; x++ {
 			m.Heights[y][x] = byte(req.LandLevel)
-			if !playable(x, y, req.PlayableDiameter, req.MapSymmetry) {
+			if !playablePoint(x, y, m.Width, m.Height, req.MapSymmetry) {
 				m.Textures[y][x] = domain.TextureMountain
 			}
 		}
 	}
 	rng := rand.New(rand.NewSource(req.Seed))
-	origin := chooseOrigin(req, rng)
+	origin := chooseOriginHex(req, width, height, rng)
 	m.Starts = make([]Point, req.MapSymmetry)
 	for k := 0; k < req.MapSymmetry; k++ {
-		p, e := RotatePointSized(origin, k, req.MapSymmetry, req.MapSize)
+		hqHex, e := TransformHex(origin, k, req.MapSymmetry, width, height)
 		if e != nil {
 			return Snapshot{}, e
 		}
-		m.Starts[k] = p
+		m.Starts[k] = hqHex.ToOddR()
 	}
-	// Capacity reservations are independent of the currently selected mineral
-	// variant. Switching ore type or count must not move future terrain shapes.
-	reserved := make([][]bool, m.Height)
-	for y := range reserved {
-		reserved[y] = make([]bool, m.Width)
-	}
-	// A neutral low-land clear zone prevents forests, lakes and minerals near HQ.
-	clearZone := func(x, y int) bool { return hexDistance(x-origin.X, y-origin.Y) <= 3 }
-	available := func(x, y int, preferTrees bool) bool {
-		if !playable(x, y, req.PlayableDiameter, req.MapSymmetry) || !inMasterSectorSized(Point{X: x, Y: y}, req.MapSymmetry, req.MapSize) || clearZone(x, y) {
+
+	// Capacity reservations are independent of the active mineral variant.
+	reserved := make(map[Hex]bool)
+	available := func(h Hex, preferTrees bool) bool {
+		if !playableHex(h, width, height, req.MapSymmetry) || !inMasterSectorHex(h, req.MapSymmetry, width, height) || nearAnyHQHex(m, h, 3) {
 			return false
 		}
-		if m.Textures[y][x] != domain.TextureMeadow || m.Animals[y][x] != domain.AnimalNone {
+		p := h.ToOddR()
+		if m.Textures[p.Y][p.X] != domain.TextureMeadow || m.Animals[p.Y][p.X] != domain.AnimalNone {
 			return false
 		}
-		r := m.Resources[y][x]
-		if reserved[y][x] {
+		if reserved[h] {
 			return false
 		}
+		r := m.Resources[p.Y][p.X]
 		if preferTrees {
 			return r >= domain.ResourceTree1 && r <= domain.ResourceTree8
 		}
 		return r == domain.ResourceNone
 	}
+
 	placements := make([]domain.ShapePlacement, 0)
-	scatteredTrees := make([]Point, 0)
+	scatteredTrees := make([]Hex, 0)
 	var descriptors []compactDescriptor
-	// 1. Lakes first: shoreline is a deterministic texture envelope, fish belong to water.
+
+	// 1. Lakes first: keep 1-hex buffer inside sector 0 so replicated lakes
+	// cannot touch or merge across sector boundaries.
 	lakeN, lakeSize := req.LakeRequirements.ResourceRegionsPerUser, req.LakeRequirements.MinTilesPerRegion
 	for j := 0; j < lakeN; j++ {
-		shape, e := GenerateShapeForPlayers(lakeSize, rng.Int63(), req.MapSymmetry)
+		mask, e := GenerateHexMask(lakeSize, rng.Int63())
 		if e != nil {
 			return Snapshot{}, e
 		}
-		at, e := choosePlacement(req, rng, shape, func(x, y int) bool {
-			// Protect a one-cell land buffer along square reflection axes.
-			// Otherwise a mirrored lake can merge with itself across the seam.
-			if (req.MapSymmetry == 2 && x <= req.MapSize/2) || (req.MapSymmetry == 4 && (x <= req.MapSize/2 || y <= req.MapSize/2)) {
+		at, e := choosePlacementHex(req, width, height, rng, mask, func(h Hex) bool {
+			if !available(h, false) {
 				return false
 			}
-			if !available(x, y, false) {
-				return false
-			}
-			// Square mirrors invert hex diagonal adjacency. Protect all eight
-			// neighbours so distinct lakes stay distinct after reflection.
-			for dy := -1; dy <= 1; dy++ {
-				for dx := -1; dx <= 1; dx++ {
-					if dx == 0 && dy == 0 {
-						continue
-					}
-					if req.MapSymmetry != 2 && req.MapSymmetry != 4 && dx*dy == 1 {
-						continue
-					}
-					xx, yy := x+dx, y+dy
-					if xx >= 0 && yy >= 0 && xx < m.Width && yy < m.Height && m.Textures[yy][xx] == domain.TextureWater {
-						return false
-					}
+			for _, d := range domain.HexDirs {
+				nh := h.Add(d)
+				if !inMasterSectorHex(nh, req.MapSymmetry, width, height) {
+					return false
+				}
+				np := nh.ToOddR()
+				if m.InBounds(np.X, np.Y) && m.Textures[np.Y][np.X] == domain.TextureWater {
+					return false
 				}
 			}
 			return true
 		})
 		if e != nil {
-			return Snapshot{}, fmt.Errorf("jezioro %d: %w", j+1, e)
+			return Snapshot{}, fmt.Errorf("lake %d: %w", j+1, e)
 		}
-		if err := EmbedLake(m, shape, at); err != nil {
+		if err := EmbedLakeHex(m, mask, at); err != nil {
 			return Snapshot{}, err
 		}
-		placements = append(placements, domain.ShapePlacement{Shape: shape, Center: at, Kind: domain.PlaceLake, Count: lakeSize})
-		// The shore is left as buildable meadow; water and its edge remain flat.
-		// Fish appear only inside lake masks, at reproducible positions.
-		pts, _ := ShapePoints(shape, at)
-		for idx, p := range pts {
+		placements = append(placements, domain.ShapePlacement{Mask: mask, Center: at, Kind: domain.PlaceLake, Count: lakeSize})
+		for idx, h := range mask.HexesAt(at) {
 			if idx%4 == 0 {
+				p := h.ToOddR()
 				if e := m.SetResource(p.X, p.Y, domain.ResourceFish); e != nil {
 					return Snapshot{}, e
 				}
@@ -147,7 +131,8 @@ func unifiedGenerateOnce(req MapRequirements, includeSWD bool) (Snapshot, error)
 			}
 		}
 	}
-	// 2. Four mineral families share ONE compact shape generator.
+
+	// 2. Four underground mineral families + surface stones share GenerateHexMask.
 	types := []domain.ResourceType{domain.ResourceCoal, domain.ResourceIron, domain.ResourceGold, domain.ResourceGranite}
 	requirements := []ResourceRequirements{req.CoalRequirements, req.IronRequirements, req.GoldRequirements, req.GraniteRequirements, req.SurfaceStoneRequirements}
 	for kind, rule := range requirements {
@@ -159,41 +144,45 @@ func unifiedGenerateOnce(req MapRequirements, includeSWD bool) (Snapshot, error)
 			if j < rule.TilesPerUser%rule.ResourceRegionsPerUser {
 				count++
 			}
-			shape, e := GenerateShapeForPlayers(count, rng.Int63(), req.MapSymmetry)
+			mask, e := GenerateHexMask(count, rng.Int63())
 			if e != nil {
 				return Snapshot{}, e
 			}
-			footprint := shape
+			footprint := mask
 			if kind != 4 {
-				footprint, e = MineralTerrainMask(shape, req.MiningTerrainExpansion, req.MapSymmetry)
+				footprint, e = MineralTerrainHexMask(mask, req.MiningTerrainExpansion)
 				if e != nil {
 					return Snapshot{}, e
 				}
 			}
-			var at Point
+			var at Hex
 			if kind != 4 {
-				at, e = choosePlacement(req, rng, footprint, func(x, y int) bool {
-					return playable(x, y, req.PlayableDiameter, req.MapSymmetry) &&
-						inMasterSectorSized(Point{X: x, Y: y}, req.MapSymmetry, req.MapSize) &&
-						!clearZone(x, y) && (m.Textures[y][x] == domain.TextureMeadow || m.Textures[y][x] == domain.TextureMountain) &&
-						m.Animals[y][x] == domain.AnimalNone &&
-						hexDistance(x-origin.X, y-origin.Y) >= 4
-				}, placementChoice{accept: func(at Point) bool {
-					pts, _ := ShapePoints(shape, at)
-					for _, p := range pts {
-						if m.Resources[p.Y][p.X] != domain.ResourceNone || reserved[p.Y][p.X] {
+				at, e = choosePlacementHex(req, width, height, rng, footprint, func(h Hex) bool {
+					if !playableHex(h, width, height, req.MapSymmetry) || !inMasterSectorHex(h, req.MapSymmetry, width, height) || nearAnyHQHex(m, h, 3) {
+						return false
+					}
+					p := h.ToOddR()
+					return (m.Textures[p.Y][p.X] == domain.TextureMeadow || m.Textures[p.Y][p.X] == domain.TextureMountain) &&
+						m.Animals[p.Y][p.X] == domain.AnimalNone
+				}, placementChoiceHex{accept: func(at Hex) bool {
+					for _, h := range mask.HexesAt(at) {
+						p := h.ToOddR()
+						if m.Resources[p.Y][p.X] != domain.ResourceNone || reserved[h] {
 							return false
 						}
 					}
 					return true
 				}})
 			} else {
-				at, e = choosePlacement(req, rng, footprint, func(x, y int) bool { return available(x, y, false) && hexDistance(x-origin.X, y-origin.Y) >= 4 })
+				at, e = choosePlacementHex(req, width, height, rng, footprint, func(h Hex) bool {
+					return available(h, false)
+				})
 			}
 			if e != nil {
-				return Snapshot{}, fmt.Errorf("surowiec %d, skupisko %d: %w", kind+1, j+1, e)
+				return Snapshot{}, fmt.Errorf("resource %d, cluster %d: %w", kind+1, j+1, e)
 			}
-			desc := compactDescriptor{Type: kind, Capacity: count, Count: count, Center: []int{at.X, at.Y}}
+			atPt := at.ToOddR()
+			desc := compactDescriptor{Type: kind, Capacity: count, Count: count, Center: []int{atPt.X, atPt.Y}}
 			variantIndex := len(descriptors)
 			if len(req.Variant) > 0 {
 				if variantIndex >= len(req.Variant) {
@@ -202,30 +191,30 @@ func unifiedGenerateOnce(req MapRequirements, includeSWD bool) (Snapshot, error)
 				desc.Count = req.Variant[variantIndex]
 				desc.Type = req.VariantTypes[variantIndex]
 				if desc.Count > desc.Capacity {
-					return Snapshot{}, fmt.Errorf("wariant %d exceeds capacity", variantIndex+1)
+					return Snapshot{}, fmt.Errorf("variant %d exceeds capacity", variantIndex+1)
 				}
 				if (kind == 4) != (desc.Type == 4) {
 					return Snapshot{}, fmt.Errorf("surface stones cannot become underground minerals")
 				}
 			}
 			if kind != 4 {
-				if e := EmbedTexture(m, footprint, at, domain.TextureMountain); e != nil {
+				if e := EmbedTextureHex(m, footprint, at, domain.TextureMountain); e != nil {
 					return Snapshot{}, e
 				}
 			} else {
-				if e := EmbedTexture(m, footprint, at, domain.TextureRocky); e != nil {
+				if e := EmbedTextureHex(m, footprint, at, domain.TextureRocky); e != nil {
 					return Snapshot{}, e
 				}
 			}
 			if desc.Count > 0 {
-				active, e := ConnectedPrefixForPlayers(shape, desc.Count, req.MapSymmetry)
+				active, e := ConnectedHexPrefix(mask, desc.Count)
 				if e != nil {
 					return Snapshot{}, e
 				}
 				if kind == 4 {
-					e = EmbedSurfaceStones(m, active, at)
+					e = EmbedSurfaceStonesHex(m, active, at)
 				} else {
-					e = EmbedResource(m, active, at, types[desc.Type])
+					e = EmbedResourceHex(m, active, at, types[desc.Type])
 				}
 				if e != nil {
 					return Snapshot{}, fmt.Errorf("deposit %d: %w", variantIndex+1, e)
@@ -239,96 +228,100 @@ func unifiedGenerateOnce(req MapRequirements, includeSWD bool) (Snapshot, error)
 			} else {
 				resource = types[desc.Type]
 			}
-			// Reserve the FULL capacity shape even if this variant uses fewer cells.
-			allCapacityPoints, _ := ShapePoints(shape, at)
-			for _, p := range allCapacityPoints {
-				reserved[p.Y][p.X] = true
+			for _, h := range mask.HexesAt(at) {
+				reserved[h] = true
 			}
-			placements = append(placements, domain.ShapePlacement{Shape: shape, TerrainShape: footprint, Center: at, Kind: placementKind, Resource: resource, Count: desc.Count})
+			placements = append(placements, domain.ShapePlacement{Mask: mask, TerrainMask: footprint, Center: at, Kind: placementKind, Resource: resource, Count: desc.Count})
 			descriptors = append(descriptors, desc)
 		}
 	}
 	if len(req.Variant) > 0 && len(req.Variant) != len(descriptors) {
 		return Snapshot{}, fmt.Errorf("variant length does not match clusters (%d vs %d)", len(req.Variant), len(descriptors))
 	}
-	// Empty mining hills are separate connected terrain clusters without ore.
+
+	// Empty mining hills without ore.
 	if rule := req.EmptyMountainRequirements; rule.TilesPerUser > 0 {
 		for j := 0; j < rule.ResourceRegionsPerUser; j++ {
 			count := rule.TilesPerUser / rule.ResourceRegionsPerUser
 			if j < rule.TilesPerUser%rule.ResourceRegionsPerUser {
 				count++
 			}
-			shape, e := GenerateShapeForPlayers(count, rng.Int63(), req.MapSymmetry)
+			mask, e := GenerateHexMask(count, rng.Int63())
 			if e != nil {
 				return Snapshot{}, e
 			}
-			at, e := choosePlacement(req, rng, shape, func(x, y int) bool { return available(x, y, false) })
+			at, e := choosePlacementHex(req, width, height, rng, mask, func(h Hex) bool { return available(h, false) })
 			if e != nil {
 				return Snapshot{}, fmt.Errorf("empty mountain cluster %d: %w", j+1, e)
 			}
-			if e := EmbedTexture(m, shape, at, domain.TextureMountain); e != nil {
+			if e := EmbedTextureHex(m, mask, at, domain.TextureMountain); e != nil {
 				return Snapshot{}, e
 			}
-			placements = append(placements, domain.ShapePlacement{Shape: shape, Center: at, Kind: domain.PlaceEmptyMountain})
+			placements = append(placements, domain.ShapePlacement{Mask: mask, Center: at, Kind: domain.PlaceEmptyMountain})
 		}
 	}
-	// 3. Grouped forests, then the adjustable scatter fill on unoccupied meadow.
+
+	// 3. Grouped forests, then scatter fill on unoccupied meadow in sector 0.
 	if rule := req.ForestRequirements; rule.TilesPerUser > 0 {
 		for j := 0; j < rule.ResourceRegionsPerUser; j++ {
 			count := rule.TilesPerUser / rule.ResourceRegionsPerUser
 			if j < rule.TilesPerUser%rule.ResourceRegionsPerUser {
 				count++
 			}
-			shape, e := GenerateShapeForPlayers(count, rng.Int63(), req.MapSymmetry)
+			mask, e := GenerateHexMask(count, rng.Int63())
 			if e != nil {
 				return Snapshot{}, e
 			}
-			at, e := choosePlacement(req, rng, shape, func(x, y int) bool { return available(x, y, false) })
+			at, e := choosePlacementHex(req, width, height, rng, mask, func(h Hex) bool { return available(h, false) })
 			if e != nil {
-				return Snapshot{}, fmt.Errorf("las %d: %w", j+1, e)
+				return Snapshot{}, fmt.Errorf("forest %d: %w", j+1, e)
 			}
-			placements = append(placements, domain.ShapePlacement{Shape: shape, Center: at, Kind: domain.PlaceForest, Count: count})
-			if e := EmbedForest(m, shape, at); e != nil {
+			placements = append(placements, domain.ShapePlacement{Mask: mask, Center: at, Kind: domain.PlaceForest, Count: count})
+			if e := EmbedForestHex(m, mask, at); e != nil {
 				return Snapshot{}, e
 			}
 		}
 	}
 	for y := 0; y < m.Height; y++ {
 		for x := 0; x < m.Width; x++ {
-			if available(x, y, false) && rng.Intn(100) < req.WoodsFillInRate {
-				scatteredTrees = append(scatteredTrees, Point{X: x, Y: y})
+			h := domain.HexFromOddR(x, y)
+			if available(h, false) && rng.Intn(100) < req.WoodsFillInRate {
+				scatteredTrees = append(scatteredTrees, h)
 				m.Resources[y][x] = domain.ResourceTree1 + domain.ResourceType(rng.Intn(8))
 				m.ResourceAmounts[y][x] = 1
 			}
 		}
 	}
-	// 4. Animals are separate from objects but require contiguous forest clusters.
+
+	// 4. Wildlife strictly inside contiguous grouped forest clusters.
 	if rule := req.AnimalRequirements; rule.TilesPerUser > 0 {
 		for j := 0; j < rule.ResourceRegionsPerUser; j++ {
 			count := rule.TilesPerUser / rule.ResourceRegionsPerUser
 			if j < rule.TilesPerUser%rule.ResourceRegionsPerUser {
 				count++
 			}
-			shape, e := GenerateShapeForPlayers(count, rng.Int63(), req.MapSymmetry)
+			mask, e := GenerateHexMask(count, rng.Int63())
 			if e != nil {
 				return Snapshot{}, e
 			}
-			at, e := chooseAnimalPlacement(req, rng, shape, m, placements)
+			at, e := chooseAnimalPlacementHex(req, width, height, rng, mask, m, placements)
 			if e != nil {
-				return Snapshot{}, fmt.Errorf("zwierzyna %d: %w", j+1, e)
+				return Snapshot{}, fmt.Errorf("wildlife %d: %w", j+1, e)
 			}
-			placements = append(placements, domain.ShapePlacement{Shape: shape, Center: at, Kind: domain.PlaceAnimals, Count: count})
-			if e := EmbedAnimals(m, shape, at); e != nil {
+			placements = append(placements, domain.ShapePlacement{Mask: mask, Center: at, Kind: domain.PlaceAnimals, Count: count})
+			if e := EmbedAnimalsHex(m, mask, at); e != nil {
 				return Snapshot{}, e
 			}
 		}
 	}
-	// 5. ALL source-sector matrices are reflected/rotated together in this pass.
-	if err := ReplicateShapes(m, placements, scatteredTrees, req.MapSymmetry, req.PlayableDiameter); err != nil {
+
+	// 5. Replicate sector 0 to all other players on the hex lattice.
+	if err := ReplicateShapes(m, placements, scatteredTrees, req.MapSymmetry, req.MiningTerrainExpansion); err != nil {
 		return Snapshot{}, err
 	}
-	// 6. Validate quantifiable resources in the domain before height/SWD passes.
-	stats, e := collectDomainStats(m, req.MapSymmetry, req.PlayableDiameter, lakeN, lakeSize)
+
+	// 6. Validate quantifiable balance parity before height/SWD passes.
+	stats, e := collectDomainStats(m, req.MapSymmetry, lakeN, lakeSize)
 	if e != nil {
 		return Snapshot{}, e
 	}
@@ -336,7 +329,7 @@ func unifiedGenerateOnce(req MapRequirements, includeSWD bool) (Snapshot, error)
 		return Snapshot{}, e
 	}
 	for _, p := range m.Starts {
-		if p.X < 0 || p.Y < 0 || p.X >= m.Width || p.Y >= m.Height || m.Textures[p.Y][p.X] != domain.TextureMeadow || m.Resources[p.Y][p.X] != domain.ResourceNone || m.Animals[p.Y][p.X] != domain.AnimalNone {
+		if !m.InBounds(p.X, p.Y) || m.Textures[p.Y][p.X] != domain.TextureMeadow || m.Resources[p.Y][p.X] != domain.ResourceNone || m.Animals[p.Y][p.X] != domain.AnimalNone {
 			return Snapshot{}, fmt.Errorf("HQ at %d,%d obstructed", p.X, p.Y)
 		}
 	}
@@ -347,22 +340,22 @@ func unifiedGenerateOnce(req MapRequirements, includeSWD bool) (Snapshot, error)
 		}
 		return Snapshot{Preview: raw}, nil
 	}
-	// Heights are derived from the final, replicated terrain, NOT from
-	// source sector masks, so square mirrors and round sectors remain coherent.
-	RaiseMiningAreas(m, req.PlayableDiameter, req.MapSymmetry, req.LandLevel)
-	RaiseOuterMountains(m, req.PlayableDiameter, req.MapSymmetry, req.LandLevel, req.Seed)
+
+	// 7. Heights and SWD export.
+	RaiseMiningAreas(m, req.MapSymmetry, req.LandLevel)
+	RaiseOuterMountains(m, req.MapSymmetry, req.LandLevel, req.Seed)
 	native, err := ToSWD(m)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("export SWD: %w", err)
 	}
-	if err := validateSWDDimensions(native, req.MapSize); err != nil {
+	if err := validateSWDDimensions(native, width, height); err != nil {
 		return Snapshot{}, err
 	}
 	final, e := MapDataFromSWD(native)
 	if e != nil {
 		return Snapshot{}, e
 	}
-	actual, e := collectDomainStats(final, req.MapSymmetry, req.PlayableDiameter, lakeN, lakeSize)
+	actual, e := collectDomainStats(final, req.MapSymmetry, lakeN, lakeSize)
 	if e != nil {
 		return Snapshot{}, e
 	}
@@ -380,128 +373,148 @@ func unifiedGenerateOnce(req MapRequirements, includeSWD bool) (Snapshot, error)
 	return Snapshot{Preview: raw, SWD: native}, nil
 }
 
-// chooseOrigin uses user-selected radial position (10%-90%) for round maps.
-// A landing is accepted only when it and all its rotated copies have enough
-// flat land for a three-cell HQ clearance; impossible near-edge results retry.
-// Square maps are sampled across the ENTIRE source half/quarter instead.
-func chooseOrigin(req MapRequirements, rng *rand.Rand) Point {
-	n := req.MapSize
-	centre := float64(n-1) / 2
+func chooseOriginHex(req MapRequirements, width, height int, rng *rand.Rand) Hex {
 	round := req.MapSymmetry != 2 && req.MapSymmetry != 4
+	center := domain.MapCenterHex(width, height)
+	cpx, cpy := domain.HexToPixel(center)
+	maxRadius := float64(domain.CircularRadius(width))
+
 	for attempt := 0; attempt < 5000; attempt++ {
-		var p Point
+		var h Hex
 		if round {
-			radius := float64(n-1) / 2 * float64(req.StartRadiusPercent) / 100
+			radius := maxRadius * float64(req.StartRadiusPercent) / 100
 			angle := (rng.Float64()*2 - 1) * .20 * math.Pi / float64(req.MapSymmetry)
-			p = Point{X: int(math.Round(centre + radius*math.Cos(angle))), Y: int(math.Round(centre + radius*math.Sin(angle)))}
+			h = domain.PixelToHex(cpx+radius*math.Cos(angle), cpy+radius*math.Sin(angle))
 		} else {
-			// Uniform in the source sector, not in an inscribed polar circle.
 			margin := 5
-			minX, minY := n/2+margin, margin
+			minX, maxX := width/2+margin, width-margin
+			minY, maxY := margin, height-margin
 			if req.MapSymmetry == 4 {
-				minY = n/2 + margin
+				minY = height/2 + margin
 			}
-			if n-margin <= minX || n-margin <= minY {
+			if maxX <= minX || maxY <= minY {
 				continue
 			}
-			p = Point{X: minX + rng.Intn(n-margin-minX), Y: minY + rng.Intn(n-margin-minY)}
+			p := Point{X: minX + rng.Intn(maxX-minX), Y: minY + rng.Intn(maxY-minY)}
+			h = domain.HexFromPoint(p)
 		}
 		valid := true
+		hqs := make([]Hex, req.MapSymmetry)
 		for k := 0; k < req.MapSymmetry; k++ {
-			q, _ := RotatePointSized(p, k, req.MapSymmetry, n)
-			if q.X < 4 || q.Y < 4 || q.X >= n-4 || q.Y >= n-4 || !playable(q.X, q.Y, req.PlayableDiameter, req.MapSymmetry) || ownerOfSized(q, req.MapSymmetry, n) != k {
+			q, err := TransformHex(h, k, req.MapSymmetry, width, height)
+			if err != nil {
 				valid = false
 				break
 			}
+			qp := q.ToOddR()
+			if qp.X < 4 || qp.Y < 4 || qp.X >= width-4 || qp.Y >= height-4 || !playableHex(q, width, height, req.MapSymmetry) || ownerOfHex(q, req.MapSymmetry, width, height) != k {
+				valid = false
+				break
+			}
+			// Keep the immediate 3-hex HQ clear zone inside playable land.
+			for dq := -3; dq <= 3 && valid; dq++ {
+				for dr := -3; dr <= 3; dr++ {
+					cand := q.Add(Hex{Q: dq, R: dr})
+					if domain.HexDist(cand, q) <= 3 && !playableHex(cand, width, height, req.MapSymmetry) {
+						valid = false
+						break
+					}
+				}
+			}
+			hqs[k] = q
 		}
 		if valid {
-			return p
-		}
-	}
-	// A safe deterministic fallback when a very small map cannot provide an
-	// HQ at the requested radius. This branch is not used in normal maps.
-	if req.MapSymmetry == 4 {
-		return Point{X: n * 3 / 4, Y: n * 3 / 4}
-	}
-	return Point{X: n * 3 / 4, Y: n / 2}
-}
-
-// choosePlacement samples sectors in different geometries. In square mode
-// this is a uniform rectangle/quarter; it does NOT inherit the restrictive
-// radial placement used by round maps.
-type placementChoice struct {
-	accept func(Point) bool
-	score  func(Point) int
-}
-
-func choosePlacement(req MapRequirements, rng *rand.Rand, shape Shape, allowed func(x, y int) bool, option ...placementChoice) (Point, error) {
-	n := req.MapSize
-	best, bestScore, haveBest := Point{}, -1, false
-	for trial := 0; trial < 300+n*n; trial++ {
-		var p Point
-		if req.MapSymmetry == 2 || req.MapSymmetry == 4 {
-			startX, startY := n/2, 0
-			if req.MapSymmetry == 4 {
-				startY = n / 2
-			}
-			p = Point{X: startX + rng.Intn(n-startX), Y: startY + rng.Intn(n-startY)}
-		} else {
-			radius := float64(n-1) / 2 * (.10 + rng.Float64()*.82)
-			angle := (rng.Float64()*2 - 1) * .90 * math.Pi / float64(req.MapSymmetry)
-			c := float64(n-1) / 2
-			p = Point{X: int(math.Round(c + radius*math.Cos(angle))), Y: int(math.Round(c + radius*math.Sin(angle)))}
-		}
-		if trial == 300 && haveBest {
-			return best, nil
-		}
-		if trial >= 300 {
-			i := trial - 300
-			p = Point{X: i % n, Y: i / n}
-		}
-		pts, _ := ShapePoints(shape, p)
-		valid := true
-		for _, pos := range pts {
-			if pos.X < 0 || pos.Y < 0 || pos.X >= n || pos.Y >= n || !allowed(pos.X, pos.Y) {
-				valid = false
-				break
-			}
-			for player := 1; player < req.MapSymmetry; player++ {
-				at, e := RotatePointSized(pos, player, req.MapSymmetry, n)
-				if e != nil || at.X < 0 || at.Y < 0 || at.X >= n || at.Y >= n || !playable(at.X, at.Y, req.PlayableDiameter, req.MapSymmetry) || ownerOfSized(at, req.MapSymmetry, n) != player {
+			for k := 1; k < req.MapSymmetry; k++ {
+				if domain.HexDist(hqs[0], hqs[k]) < 4 {
 					valid = false
 					break
 				}
 			}
-			if !valid {
+		}
+		if valid {
+			return h
+		}
+	}
+	if req.MapSymmetry == 4 {
+		return domain.HexFromOddR(width*3/4, height*3/4)
+	}
+	if req.MapSymmetry == 2 {
+		return domain.HexFromOddR(width*3/4, height/2)
+	}
+	return domain.PixelToHex(cpx+maxRadius*0.55, cpy)
+}
+
+type placementChoiceHex struct {
+	accept func(Hex) bool
+	score  func(Hex) int
+}
+
+func choosePlacementHex(req MapRequirements, width, height int, rng *rand.Rand, mask HexMask, allowed func(Hex) bool, option ...placementChoiceHex) (Hex, error) {
+	center := domain.MapCenterHex(width, height)
+	cpx, cpy := domain.HexToPixel(center)
+	maxRadius := float64(domain.CircularRadius(width))
+	totalCells := width * height
+	best, bestScore, haveBest := Hex{}, -1, false
+
+	for trial := 0; trial < 300+totalCells; trial++ {
+		var h Hex
+		if trial < 300 {
+			if req.MapSymmetry == 2 || req.MapSymmetry == 4 {
+				startX, startY := width/2, 0
+				if req.MapSymmetry == 4 {
+					startY = height/2 + 1
+				}
+				p := Point{X: startX + rng.Intn(width-startX), Y: startY + rng.Intn(height-startY)}
+				h = domain.HexFromPoint(p)
+			} else {
+				radius := maxRadius * (.10 + rng.Float64()*.84)
+				angle := (rng.Float64()*2 - 1) * .92 * math.Pi / float64(req.MapSymmetry)
+				h = domain.PixelToHex(cpx+radius*math.Cos(angle), cpy+radius*math.Sin(angle))
+			}
+		} else {
+			if trial == 300 && haveBest {
+				return best, nil
+			}
+			i := trial - 300
+			h = domain.HexFromOddR(i%width, i/width)
+		}
+
+		valid := true
+		for _, o := range mask.Offsets {
+			pos := h.Add(o)
+			if !allowed(pos) {
+				valid = false
 				break
 			}
-		}
-		if valid && (len(option) == 0 || option[0].accept == nil || option[0].accept(p)) {
-			if len(option) == 0 || option[0].score == nil {
-				return p, nil
+			// Exact hex modes (2/3/4/6) automatically preserve playability and
+			// sector ownership across all copies; 5p checks rotated targets.
+			if req.MapSymmetry == 5 {
+				for player := 1; player < req.MapSymmetry; player++ {
+					at, e := TransformHex(pos, player, req.MapSymmetry, width, height)
+					if e != nil || !playableHex(at, width, height, req.MapSymmetry) || ownerOfHex(at, req.MapSymmetry, width, height) != player {
+						valid = false
+						break
+					}
+				}
+				if !valid {
+					break
+				}
 			}
-			score := option[0].score(p)
+		}
+		if valid && (len(option) == 0 || option[0].accept == nil || option[0].accept(h)) {
+			if len(option) == 0 || option[0].score == nil {
+				return h, nil
+			}
+			score := option[0].score(h)
 			if !haveBest || score > bestScore {
-				best, bestScore, haveBest = p, score, true
+				best, bestScore, haveBest = h, score, true
 			}
 		}
 	}
 	if haveBest {
 		return best, nil
 	}
-	return Point{}, fmt.Errorf("no room for a connected %d-tile shape; reduce the number of clusters or resources", countShape(shape))
-}
-
-func countShape(mask Shape) int {
-	n := 0
-	for _, row := range mask {
-		for _, b := range row {
-			if b {
-				n++
-			}
-		}
-	}
-	return n
+	return Hex{}, fmt.Errorf("no room for a connected %d-tile hex shape; reduce the number of clusters or resources", mask.Len())
 }
 
 func validateStartingPositionsFromBytes(data []byte, players int) error {
@@ -558,40 +571,38 @@ func makeDomainPreview(m *domain.MapData, stats symmetryStats, clusters []compac
 			}
 		}
 	}
-	report := map[string]any{"perPlayer": req.LakeRequirements.ResourceRegionsPerUser, "tilesPerLake": req.LakeRequirements.MinTilesPerRegion, "totalWaterPerPlayer": req.LakeRequirements.TilesPerUser, "fishPerPlayer": stats.Fish[0], "method": "unified-mask-and-rotation"}
-	return map[string]any{"width": m.Width, "height": m.Height, "tiles": tiles, "deposits": deposits, "hq": hq, "harbors": [][]int{}, "clusters": clusters, "symmetryReport": stats, "lakesReport": report, "circleRatio": 1.0, "issues": []string{}, "architecture": "domain-masks-rotation-swd"}
+	report := map[string]any{"perPlayer": req.LakeRequirements.ResourceRegionsPerUser, "tilesPerLake": req.LakeRequirements.MinTilesPerRegion, "totalWaterPerPlayer": req.LakeRequirements.TilesPerUser, "fishPerPlayer": stats.Fish[0], "method": "native-hex-grid"}
+	return map[string]any{"width": m.Width, "height": m.Height, "tiles": tiles, "deposits": deposits, "hq": hq, "harbors": [][]int{}, "clusters": clusters, "symmetryReport": stats, "lakesReport": report, "circleRatio": 1.0, "issues": []string{}, "architecture": "domain-hex-odd-r-swd"}
 }
 
-// chooseAnimalPlacement picks an already-forested contiguous group. The same
-// GenerateShape mask is reused, but may only be embedded over actual trees.
-func chooseAnimalPlacement(req MapRequirements, rng *rand.Rand, shape Shape, m *domain.MapData, placements []domain.ShapePlacement) (Point, error) {
-	centres := make([]Point, 0)
-	forestCells := map[Point]bool{}
+func chooseAnimalPlacementHex(req MapRequirements, width, height int, rng *rand.Rand, mask HexMask, m *domain.MapData, placements []domain.ShapePlacement) (Hex, error) {
+	centres := make([]Hex, 0)
+	forestCells := make(map[Hex]bool)
 	for _, entry := range placements {
 		if entry.Kind != domain.PlaceForest {
 			continue
 		}
-		points, _ := ShapePoints(entry.Shape, entry.Center)
-		for _, p := range points {
-			forestCells[p] = true
+		for _, h := range entry.Mask.HexesAt(entry.Center) {
+			forestCells[h] = true
 		}
 	}
 	if len(forestCells) == 0 {
-		return Point{}, fmt.Errorf("zwierzyna wymaga co najmniej jednego wygenerowanego skupiska lasu")
+		return Hex{}, fmt.Errorf("wildlife requires at least one generated forest cluster")
 	}
 	for y := 0; y < m.Height; y++ {
 		for x := 0; x < m.Width; x++ {
-			if forestCells[Point{X: x, Y: y}] && inMasterSectorSized(Point{X: x, Y: y}, req.MapSymmetry, req.MapSize) && m.Resources[y][x] >= domain.ResourceTree1 && m.Resources[y][x] <= domain.ResourceTree8 {
-				centres = append(centres, Point{X: x, Y: y})
+			h := domain.HexFromOddR(x, y)
+			if forestCells[h] && inMasterSectorHex(h, req.MapSymmetry, width, height) && m.Resources[y][x] >= domain.ResourceTree1 && m.Resources[y][x] <= domain.ResourceTree8 {
+				centres = append(centres, h)
 			}
 		}
 	}
 	rng.Shuffle(len(centres), func(i, j int) { centres[i], centres[j] = centres[j], centres[i] })
 	for _, at := range centres {
-		pts, _ := ShapePoints(shape, at)
 		valid := true
-		for _, p := range pts {
-			if p.X < 0 || p.Y < 0 || p.X >= m.Width || p.Y >= m.Height || !forestCells[p] || !playable(p.X, p.Y, req.PlayableDiameter, req.MapSymmetry) || !inMasterSectorSized(p, req.MapSymmetry, req.MapSize) || m.Animals[p.Y][p.X] != domain.AnimalNone || m.Resources[p.Y][p.X] < domain.ResourceTree1 || m.Resources[p.Y][p.X] > domain.ResourceTree8 || nearAnyHQ(m, p.X, p.Y, 3) {
+		for _, h := range mask.HexesAt(at) {
+			p := h.ToOddR()
+			if !m.InBounds(p.X, p.Y) || !forestCells[h] || !playableHex(h, width, height, req.MapSymmetry) || !inMasterSectorHex(h, req.MapSymmetry, width, height) || m.Animals[p.Y][p.X] != domain.AnimalNone || m.Resources[p.Y][p.X] < domain.ResourceTree1 || m.Resources[p.Y][p.X] > domain.ResourceTree8 || nearAnyHQHex(m, h, 3) {
 				valid = false
 				break
 			}
@@ -600,5 +611,5 @@ func chooseAnimalPlacement(req MapRequirements, rng *rand.Rand, shape Shape, m *
 			return at, nil
 		}
 	}
-	return Point{}, fmt.Errorf("insufficient connected forest area for a %d-animal cluster; increase forest coverage or reduce wildlife", countShape(shape))
+	return Hex{}, fmt.Errorf("insufficient connected forest area for a %d-animal cluster; increase forest coverage or reduce wildlife", mask.Len())
 }

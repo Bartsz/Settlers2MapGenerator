@@ -63,14 +63,14 @@
                         >Terrain + Deposits</option>
                         <option value="resources">Deposits Only</option>
                     </select><label for="projectionMode">Projection:</label><select
-                        disabled=""
                         id="projectionMode"
+                        onchange="if(last)draw(last)"
                     >
                         <option
                             selected=""
-                            value="raw"
-                        >Raw Map Grid</option>
-                        <option value="hex">Hexagonal Projection</option>
+                            value="hex"
+                        >Hexagonal Grid (Settlers II)</option>
+                        <option value="raw">Raw SWD Array</option>
                     </select></div><canvas
                     height="720"
                     id="map"
@@ -90,8 +90,7 @@
                     class="balance"
                     id="balance"
                 ></div>
-                <p class="tiny">The preview and balance table are generated from the validated map model; the binary SWD file is serialized on export or Save and Run. Lakes and deposits are copied from one source sector while preserving
-                    tile counts and connectivity. Three- and six-player maps use local hex rotations; five-player maps require rasterization repair. Export uses SWD, not
+                <p class="tiny">The preview and balance table are generated from the validated map model; the binary SWD file is serialized on export or Save and Run. All generation runs on the native Settlers II odd-r hexagonal lattice: 2-, 3-, 4- and 6-player maps use exact lossless hex-lattice symmetry (zero holes or raster repair), while 5-player maps use physical hex rotation with deterministic repair. Export uses SWD, not
                     native S2M.</p>
             </section>
             <section class="panel config-panel">
@@ -200,8 +199,7 @@
                     onchange="onSeedChange()"
                 />
                 <div id="ranges"></div>
-                <p class="tiny">SWD dimensions match the size slider. Maps for 2/4 players have even dimensions and square layouts. Maps for 3/5/6 players have odd
-                    dimensions, a central tile, and an outer mountain belt.</p>
+                <p class="tiny">SWD height is automatically scaled for the hexagonal row aspect ratio (sqrt(3)/2) so circular and square layouts keep 1:1 physical proportions in-game. Circular 3/5/6-player maps have odd dimensions and an outer mountain belt.</p>
                 <p
                     class="tiny"
                     id="status"

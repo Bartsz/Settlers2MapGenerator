@@ -3,6 +3,8 @@ package internalmapmanipulation
 import (
 	"encoding/binary"
 	"errors"
+
+	domain "settlers2-final-go/DomainModel"
 )
 
 func (s swd) rebuildAreasSized() error {
@@ -26,12 +28,11 @@ func (s swd) rebuildAreasSized() error {
 		for head := 0; head < len(q); head++ {
 			at := q[head]
 			x, y := at%width, at/width
-			for _, d := range hexNeighbors {
-				xx, yy := x+d[0], y+d[1]
-				if xx < 0 || yy < 0 || xx >= width || yy >= height {
+			for _, np := range domain.OddRNeighbors(Point{X: x, Y: y}) {
+				if np.X < 0 || np.Y < 0 || np.X >= width || np.Y >= height {
 					continue
 				}
-				j := yy*width + xx
+				j := np.Y*width + np.X
 				if areas[j] == 0xff && s.isWater(j) == wt {
 					areas[j] = byte(areaID)
 					q = append(q, j)

@@ -9,19 +9,6 @@ const headquartersType byte = 0x80
 
 func isMountainTexture(v byte) bool { return v == 1 || v == 11 || v == 12 || v == 13 || v == 34 }
 func fishByte(v byte) bool          { return (v >= 0x80 && v <= 0x87) || v == 0xf7 }
-func hexDistance(dx, dy int) int {
-	z := dx + dy
-	if dx < 0 {
-		dx = -dx
-	}
-	if dy < 0 {
-		dy = -dy
-	}
-	if z < 0 {
-		z = -z
-	}
-	return max(dx, max(dy, z))
-}
 
 func validateStartingPositions(s swd, players int) error {
 	if int(s.b[0x23]) != players {

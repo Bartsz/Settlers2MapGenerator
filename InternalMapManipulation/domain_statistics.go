@@ -2,38 +2,11 @@ package internalmapmanipulation
 
 import (
 	"fmt"
-	"math"
+
 	domain "settlers2-final-go/DomainModel"
 )
 
-func ownerOfSized(p Point, players, size int) int {
-	if players == 2 {
-		if p.X >= size/2 {
-			return 0
-		}
-		return 1
-	}
-	if players == 4 {
-		x, y := p.X >= size/2, p.Y >= size/2
-		if x && y {
-			return 0
-		}
-		if !x && y {
-			return 1
-		}
-		if !x && !y {
-			return 2
-		}
-		return 3
-	}
-	c := float64(size-1) / 2
-	angle := math.Atan2(float64(p.Y)-c, float64(p.X)-c)
-	wedge := 2 * math.Pi / float64(players)
-	k := int(math.Floor((angle+wedge/2+2*math.Pi)/wedge)) % players
-	return k
-}
-
-func collectDomainStats(m *domain.MapData, players, diameter, lakeCount, lakeSize int) (symmetryStats, error) {
+func collectDomainStats(m *domain.MapData, players, lakeCount, lakeSize int) (symmetryStats, error) {
 	stats := symmetryStats{Players: players, TemplateSource: 0}
 	makeArr := func() []int { return make([]int, players) }
 	stats.Water = makeArr()
@@ -50,12 +23,19 @@ func collectDomainStats(m *domain.MapData, players, diameter, lakeCount, lakeSiz
 
 	for y := 0; y < m.Height; y++ {
 		for x := 0; x < m.Width; x++ {
-			if !playable(x, y, diameter, players) {
+			if !playablePoint(x, y, m.Width, m.Height, players) {
 				continue
 			}
-			k := ownerOfSized(Point{X: x, Y: y}, players, m.Width)
-			if k < 0 || k >= players {
-				return stats, fmt.Errorf("bad sector for %d,%d", x, y)
+			k := ownerOfPoint(Point{X: x, Y: y}, players, m.Width, m.Height)
+			if k < 0 {
+				// Single central hex (3/5/6p) or neutral meadow mirror seam (4p).
+				if m.Textures[y][x] == domain.TextureWater || m.Resources[y][x] != domain.ResourceNone || m.Animals[y][x] != domain.AnimalNone {
+					return stats, fmt.Errorf("feature on neutral boundary at (%d,%d)", x, y)
+				}
+				continue
+			}
+			if k >= players {
+				return stats, fmt.Errorf("bad sector %d for (%d,%d)", k, x, y)
 			}
 			sectorArea[k]++
 			switch m.Resources[y][x] {
@@ -85,8 +65,9 @@ func collectDomainStats(m *domain.MapData, players, diameter, lakeCount, lakeSiz
 		}
 	}
 	stats.PlayablePerPlayer = sectorArea[0]
-	// Inspect actual connected water bodies, not just the requested lake count.
-	// Prevent reporting a valid map when rasterization breaks a lake into parts.
+
+	// Inspect actual connected water bodies using true Settlers II odd-r hex
+	// neighbours so rasterization or seam contacts can never merge/split lakes.
 	visited := make([]bool, m.Width*m.Height)
 	for y := 0; y < m.Height; y++ {
 		for x := 0; x < m.Width; x++ {
@@ -94,28 +75,30 @@ func collectDomainStats(m *domain.MapData, players, diameter, lakeCount, lakeSiz
 			if visited[at] || m.Textures[y][x] != domain.TextureWater {
 				continue
 			}
-			if !playable(x, y, diameter, players) {
+			if !playablePoint(x, y, m.Width, m.Height, players) {
 				return stats, fmt.Errorf("lake outside playable map")
 			}
-			owner := ownerOfSized(Point{X: x, Y: y}, players, m.Width)
+			owner := ownerOfPoint(Point{X: x, Y: y}, players, m.Width, m.Height)
+			if owner < 0 {
+				return stats, fmt.Errorf("lake on neutral boundary at (%d,%d)", x, y)
+			}
 			visited[at] = true
 			queue := []Point{{X: x, Y: y}}
 			for head := 0; head < len(queue); head++ {
 				p := queue[head]
-				for _, dir := range hexNeighbors {
-					xx, yy := p.X+dir[0], p.Y+dir[1]
-					if xx < 0 || yy < 0 || xx >= m.Width || yy >= m.Height {
+				for _, np := range domain.OddRNeighbors(p) {
+					if np.X < 0 || np.Y < 0 || np.X >= m.Width || np.Y >= m.Height {
 						continue
 					}
-					idx := yy*m.Width + xx
-					if visited[idx] || m.Textures[yy][xx] != domain.TextureWater {
+					idx := np.Y*m.Width + np.X
+					if visited[idx] || m.Textures[np.Y][np.X] != domain.TextureWater {
 						continue
 					}
-					if ownerOfSized(Point{X: xx, Y: yy}, players, m.Width) != owner {
+					if ownerOfPoint(np, players, m.Width, m.Height) != owner {
 						return stats, fmt.Errorf("lake crosses player sectors")
 					}
 					visited[idx] = true
-					queue = append(queue, Point{X: xx, Y: yy})
+					queue = append(queue, np)
 				}
 			}
 			stats.Lakes[owner]++

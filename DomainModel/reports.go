@@ -46,10 +46,10 @@ const (
 
 // ShapePlacement is a stored template footprint, used for sector replication.
 type ShapePlacement struct {
-	Shape        [][]bool
-	TerrainShape [][]bool // distinct resource-free halo for mineral footprints
-	Center       Point
-	Kind         PlacementKind
-	Resource     ResourceType
-	Count        int
+	Mask        HexMask
+	TerrainMask HexMask // distinct resource-free halo for mineral footprints
+	Center      Hex
+	Kind        PlacementKind
+	Resource    ResourceType
+	Count       int
 }

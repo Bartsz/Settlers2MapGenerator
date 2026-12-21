@@ -39,7 +39,9 @@ func TestGeneratorSymmetryAndSWD(t *testing.T) {
 			if players == 3 || players == 5 || players == 6 {
 				size = 109
 			}
-			if len(s.SWD) != 2352+14*(16+size*size)+1 {
+			wantW, wantH := dm.MapDimensions(size, players)
+			cells := wantW * wantH
+			if len(s.SWD) != 2352+14*(16+cells)+1 {
 				t.Fatalf("invalid SWD file size %d", len(s.SWD))
 			}
 			if err := manip.ValidateSWD(s.SWD); err != nil {
@@ -49,8 +51,8 @@ func TestGeneratorSymmetryAndSWD(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if model.Width != size || model.Height != size || len(model.Starts) != players {
-				t.Fatalf("invalid domain dimensions or HQ")
+			if model.Width != wantW || model.Height != wantH || len(model.Starts) != players {
+				t.Fatalf("invalid domain dimensions %dx%d (want %dx%d) or HQ", model.Width, model.Height, wantW, wantH)
 			}
 			var p struct {
 				Width, Height int
@@ -61,10 +63,10 @@ func TestGeneratorSymmetryAndSWD(t *testing.T) {
 			if err = json.Unmarshal(s.Preview, &p); err != nil {
 				t.Fatal(err)
 			}
-			if p.Width != size || p.Height != size || len(p.Clusters) != 10 {
+			if p.Width != wantW || p.Height != wantH || len(p.Clusters) != 10 {
 				t.Fatalf("invalid preview dimensions/clusters: %+v", p)
 			}
-			if len(p.Deposits) != size*size {
+			if len(p.Deposits) != cells {
 				t.Fatal("missing preview")
 			}
 			for k := 0; k < players; k++ {
@@ -111,10 +113,11 @@ func TestVariationsDoNotChangeTerrain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantW, wantH := dm.MapDimensions(109, 6)
+	cells := wantW * wantH
 	for _, layer := range []int{0, 1, 2, 3, 8, 9, 12, 13} {
-		size := 109
-		offset := 2352 + layer*(size*size+16) + 16
-		if !bytes.Equal(base.SWD[offset:offset+size*size], modified.SWD[offset:offset+size*size]) {
+		offset := 2352 + layer*(cells+16) + 16
+		if !bytes.Equal(base.SWD[offset:offset+cells], modified.SWD[offset:offset+cells]) {
 			t.Fatalf("changed terrain layer %d", layer)
 		}
 	}

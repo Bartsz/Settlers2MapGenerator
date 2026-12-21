@@ -33,11 +33,12 @@ func TestDynamicSizeAndTerrainModes(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if m.Width != size || m.Height != size {
-				t.Fatalf("wrong dimensions %dx%d", m.Width, m.Height)
+			wantW, wantH := dm.MapDimensions(size, players)
+			if m.Width != wantW || m.Height != wantH {
+				t.Fatalf("wrong dimensions %dx%d, want %dx%d", m.Width, m.Height, wantW, wantH)
 			}
-			for y := 0; y < size; y++ {
-				for x := 0; x < size; x++ {
+			for y := 0; y < m.Height; y++ {
+				for x := 0; x < m.Width; x++ {
 					if (players == 2 || players == 4) && m.Textures[y][x] == dm.TextureMountain {
 						// Mining mountains are allowed; the map's corners must not be mountain belt.
 						if x == 0 && y == 0 {
@@ -94,8 +95,9 @@ func TestEmptyMineRegionsAndVariableMapSizes(t *testing.T) {
 				if e := json.Unmarshal(snap.Preview, &preview); e != nil {
 					t.Fatal(e)
 				}
-				if preview.Width != size || preview.Height != size {
-					t.Fatal("wrong preview dimensions")
+				wantW, wantH := dm.MapDimensions(size, players)
+				if preview.Width != wantW || preview.Height != wantH {
+					t.Fatalf("wrong preview dimensions %dx%d, want %dx%d", preview.Width, preview.Height, wantW, wantH)
 				}
 				for _, arr := range [][]int{preview.Symmetry.Coal, preview.Symmetry.Iron, preview.Symmetry.Gold, preview.Symmetry.Granite, preview.Symmetry.Rocks, preview.Symmetry.Animals, preview.Symmetry.Forests, preview.Symmetry.Water} {
 					for k := 1; k < players; k++ {
@@ -109,35 +111,75 @@ func TestEmptyMineRegionsAndVariableMapSizes(t *testing.T) {
 	}
 }
 
-// The requested square modes are TRUE matrix copies, not similar sectors.
-func TestSquareMirrorsCopyFullCells(t *testing.T) {
-	for _, players := range []int{2, 4} {
+// Exact hex-lattice modes (2, 3, 4, 6 players) are TRUE cell-for-cell copies
+// across every playable cell of sector 0 with zero holes or rounding drift.
+func TestExactHexSymmetryCopiesFullCells(t *testing.T) {
+	for _, players := range []int{2, 3, 4, 6} {
 		size := 108
-		snap, err := engine.Generate(makePayload(players, size, 123456, false))
-		if err != nil {
-			t.Fatal(err)
+		if players == 3 || players == 6 {
+			size = 109
 		}
-		m, err := engine.MapDataFromSWD(snap.SWD)
-		if err != nil {
-			t.Fatal(err)
-		}
-		yStart := size / 2
-		if players == 2 {
-			yStart = 0
-		}
-		for y := yStart; y < size; y++ {
-			for x := size / 2; x < size; x++ {
-				for k := 1; k < players; k++ {
-					dest, e := engine.RotatePointSized(dm.Point{X: x, Y: y}, k, players, size)
-					if e != nil {
-						t.Fatal(e)
+		t.Run(fmt.Sprintf("%dp", players), func(t *testing.T) {
+			snap, err := engine.Generate(makePayload(players, size, 123456, false))
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, err := engine.MapDataFromSWD(snap.SWD)
+			if err != nil {
+				t.Fatal(err)
+			}
+			center := dm.MapCenterHex(m.Width, m.Height)
+			r := dm.CircularRadius(m.Width)
+			inSector0 := func(x, y int) bool {
+				if players == 2 {
+					return x >= m.Width/2
+				}
+				if players == 4 {
+					if y <= m.Height/2 || x < m.Width/2 {
+						return false
 					}
-					if m.Textures[y][x] != m.Textures[dest.Y][dest.X] || m.Resources[y][x] != m.Resources[dest.Y][dest.X] || m.Animals[y][x] != m.Animals[dest.Y][dest.X] || m.Heights[y][x] != m.Heights[dest.Y][dest.X] {
-						t.Fatalf("%dp mismatched copied cell %d,%d vs %d,%d textures %d/%d resource %d/%d animal %d/%d height %d/%d", players, x, y, dest.X, dest.Y, m.Textures[y][x], m.Textures[dest.Y][dest.X], m.Resources[y][x], m.Resources[dest.Y][dest.X], m.Animals[y][x], m.Animals[dest.Y][dest.X], m.Heights[y][x], m.Heights[dest.Y][dest.X])
+					if y&1 == 1 && x >= m.Width-1 {
+						return false
+					}
+					return true
+				}
+				h := dm.HexFromOddR(x, y)
+				if dm.HexRadiusSq(h, center) > r*r {
+					return false
+				}
+				if players == 3 {
+					return dm.HexTriant(h, center) == 0
+				}
+				return dm.HexSextant(h, center) == 0
+			}
+			checked := 0
+			for y := 0; y < m.Height; y++ {
+				for x := 0; x < m.Width; x++ {
+					if !inSector0(x, y) {
+						continue
+					}
+					checked++
+					for k := 1; k < players; k++ {
+						dest, e := engine.TransformPoint(dm.Point{X: x, Y: y}, k, players, m.Width, m.Height)
+						if e != nil {
+							t.Fatal(e)
+						}
+						if m.Textures[y][x] != m.Textures[dest.Y][dest.X] || m.Resources[y][x] != m.Resources[dest.Y][dest.X] || m.ResourceAmounts[y][x] != m.ResourceAmounts[dest.Y][dest.X] || m.Animals[y][x] != m.Animals[dest.Y][dest.X] || m.Heights[y][x] != m.Heights[dest.Y][dest.X] {
+							t.Fatalf("%dp mismatched copied cell (%d,%d) vs (%d,%d) player %d: tex %d/%d res %d/%d amt %d/%d anim %d/%d h %d/%d",
+								players, x, y, dest.X, dest.Y, k+1,
+								m.Textures[y][x], m.Textures[dest.Y][dest.X],
+								m.Resources[y][x], m.Resources[dest.Y][dest.X],
+								m.ResourceAmounts[y][x], m.ResourceAmounts[dest.Y][dest.X],
+								m.Animals[y][x], m.Animals[dest.Y][dest.X],
+								m.Heights[y][x], m.Heights[dest.Y][dest.X])
+						}
 					}
 				}
 			}
-		}
+			if checked == 0 {
+				t.Fatal("checked zero cells in sector 0")
+			}
+		})
 	}
 }
 
@@ -171,8 +213,9 @@ func TestExtremeSizesWithLightConfiguration(t *testing.T) {
 				if e != nil {
 					t.Fatal(e)
 				}
-				if m.Width != size || m.Height != size {
-					t.Fatal("requested size not encoded")
+				wantW, wantH := dm.MapDimensions(size, players)
+				if m.Width != wantW || m.Height != wantH {
+					t.Fatalf("requested size not encoded: got %dx%d want %dx%d", m.Width, m.Height, wantW, wantH)
 				}
 			})
 		}

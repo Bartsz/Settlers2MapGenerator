@@ -59,8 +59,9 @@ func NewHandler(static fs.FS) http.Handler {
 					return
 				}
 				w.Header().Set("Content-Type", "application/octet-stream")
-				size := binary.LittleEndian.Uint16(s.SWD[0x92c:])
-				w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="Settlers_%dx%d.swd"`, size, size))
+				wDim := binary.LittleEndian.Uint16(s.SWD[0x92c:])
+				hDim := binary.LittleEndian.Uint16(s.SWD[0x92e:])
+				w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="Settlers_%dx%d.swd"`, wDim, hDim))
 				_, _ = w.Write(s.SWD)
 			case "save":
 				s, err := engine.Generate(data)
@@ -70,8 +71,9 @@ func NewHandler(static fs.FS) http.Handler {
 				}
 				var input domain.SaveAndRunRequest
 				_ = json.Unmarshal(data, &input)
-				size := binary.LittleEndian.Uint16(s.SWD[0x92c:])
-				name := fmt.Sprintf("Settlers_%d_%dp_%dx%d.swd", input.Seed, input.Sym, size, size)
+				wDim := binary.LittleEndian.Uint16(s.SWD[0x92c:])
+				hDim := binary.LittleEndian.Uint16(s.SWD[0x92e:])
+				name := fmt.Sprintf("Settlers_%d_%dp_%dx%d.swd", input.Seed, input.Sym, wDim, hDim)
 				path, err := saveAndOpen(name, s.SWD)
 				if err != nil {
 					http.Error(w, err.Error(), 500)

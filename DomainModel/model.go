@@ -103,6 +103,15 @@ func (m *MapData) CheckCoordinates(x, y int) error {
 	return nil
 }
 
+func (m *MapData) InBounds(x, y int) bool {
+	return x >= 0 && y >= 0 && x < m.Width && y < m.Height
+}
+
+func (m *MapData) InBoundsHex(h Hex) bool {
+	p := h.ToOddR()
+	return m.InBounds(p.X, p.Y)
+}
+
 func (m *MapData) SetTexture(x, y int, t TextureType) error {
 	if err := m.CheckCoordinates(x, y); err != nil {
 		return err
@@ -177,7 +186,7 @@ func (m *MapData) MergeResource(r ResourceType, mask [][]bool, origin Point) err
 			}
 			if r >= ResourceCoal && r <= ResourceGranite {
 				for _, hq := range m.Starts {
-					if hexDistance(pos.X-hq.X, pos.Y-hq.Y) < 4 {
+					if OddRHexDist(pos, hq) < 4 {
 						return fmt.Errorf("mine too close to headquarters (%d,%d)", pos.X, pos.Y)
 					}
 				}
@@ -193,19 +202,47 @@ func (m *MapData) MergeResource(r ResourceType, mask [][]bool, origin Point) err
 	return nil
 }
 
-func hexDistance(dx, dy int) int {
-	ab := func(x int) int {
-		if x < 0 {
-			return -x
+// MergeResourceHex atomically writes a HexMask of resources centred at origin.
+func (m *MapData) MergeResourceHex(r ResourceType, mask HexMask, origin Hex) error {
+	if r == ResourceNone || r > ResourceTree8 {
+		return fmt.Errorf("invalid resource shape type %d", r)
+	}
+	if mask.Len() == 0 {
+		return fmt.Errorf("empty hex resource mask")
+	}
+	positions := make([]Point, 0, mask.Len())
+	for _, o := range mask.Offsets {
+		pos := origin.Add(o).ToOddR()
+		if err := m.CheckCoordinates(pos.X, pos.Y); err != nil {
+			return err
 		}
-		return x
+		if m.Resources[pos.Y][pos.X] != ResourceNone && m.Resources[pos.Y][pos.X] != ResourceUndergroundWater {
+			return fmt.Errorf("resource collision at (%d,%d)", pos.X, pos.Y)
+		}
+		isWater := m.Textures[pos.Y][pos.X] == TextureWater
+		if (r == ResourceFish) != isWater {
+			return fmt.Errorf("resource %d incompatible with water at (%d,%d)", r, pos.X, pos.Y)
+		}
+		if r >= ResourceCoal && r <= ResourceGranite && m.Textures[pos.Y][pos.X] != TextureMountain {
+			return fmt.Errorf("mining resource needs mountain at (%d,%d)", pos.X, pos.Y)
+		}
+		i := pos.Y*m.Width + pos.X
+		if m.Animals[pos.Y][pos.X] != AnimalNone || len(m.RawLayers[5]) > i && m.RawLayers[5][i] != 0 {
+			return fmt.Errorf("occupied resource tile (%d,%d)", pos.X, pos.Y)
+		}
+		if r >= ResourceCoal && r <= ResourceGranite {
+			for _, hq := range m.Starts {
+				if OddRHexDist(pos, hq) < 4 {
+					return fmt.Errorf("mine too close to headquarters (%d,%d)", pos.X, pos.Y)
+				}
+			}
+		}
+		positions = append(positions, pos)
 	}
-	a, b, c := ab(dx), ab(dy), ab(dx+dy)
-	if a < b {
-		a = b
+	for _, p := range positions {
+		if err := m.SetResource(p.X, p.Y, r); err != nil {
+			return err
+		}
 	}
-	if a < c {
-		a = c
-	}
-	return a
+	return nil
 }

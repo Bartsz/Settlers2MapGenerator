@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	dm "settlers2-final-go/DomainModel"
 	engine "settlers2-final-go/InternalMapManipulation"
 	"testing"
 )
@@ -58,7 +59,7 @@ func TestRotateMaskCountConnectivityAndDeterminism(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, degrees := range []float64{0, 72, 144, 216, 288, 360} {
+		for _, degrees := range []float64{0, 60, 72, 120, 144, 180, 216, 240, 288, 300, 360} {
 			t.Run(fmt.Sprintf("cells%d-angle%.0f", n, degrees), func(t *testing.T) {
 				a, err := engine.RotateMask(degrees, source)
 				if err != nil {
@@ -133,6 +134,114 @@ func TestFivePlayerMaskRotationParityAndMiningExpansion(t *testing.T) {
 		}
 	}
 }
+func TestHexOddRBijectionSextantsAndExactRotations(t *testing.T) {
+	// Verify odd-r <-> axial Hex round-trip and true 6-neighbour symmetry.
+	for y := -10; y <= 30; y++ {
+		for x := -10; x <= 30; x++ {
+			h := dm.HexFromOddR(x, y)
+			p := h.ToOddR()
+			if p.X != x || p.Y != y {
+				t.Fatalf("odd-r roundtrip failed: (%d,%d) -> %v -> %v", x, y, h, p)
+			}
+			for _, np := range dm.OddRNeighbors(p) {
+				if dm.OddRHexDist(p, np) != 1 {
+					t.Fatalf("odd-r neighbour %v of %v has distance %d", np, p, dm.OddRHexDist(p, np))
+				}
+			}
+		}
+	}
+
+	// Verify HexSextant and HexTriant partition the plane around center and map
+	// bijectively under Rotate60, while preserving HexRadiusSq.
+	center := dm.MapCenterHex(109, 127)
+	for dq := -12; dq <= 12; dq++ {
+		for dr := -12; dr <= 12; dr++ {
+			if dq == 0 && dr == 0 {
+				continue
+			}
+			h := center.Add(dm.Hex{Q: dq, R: dr})
+			s0 := dm.HexSextant(h, center)
+			t0 := dm.HexTriant(h, center)
+			r0 := dm.HexRadiusSq(h, center)
+			for k := 1; k < 6; k++ {
+				hk := h.Rotate60(center, k)
+				if dm.HexRadiusSq(hk, center) != r0 {
+					t.Fatalf("Rotate60 changed HexRadiusSq: %d -> %d", r0, dm.HexRadiusSq(hk, center))
+				}
+				if got := dm.HexSextant(hk, center); got != (s0+k)%6 {
+					t.Fatalf("HexSextant(%v) rot %d = %d, want %d", h, k, got, (s0+k)%6)
+				}
+			}
+			for k := 1; k < 3; k++ {
+				hk := h.Rotate60(center, 2*k)
+				if got := dm.HexTriant(hk, center); got != (t0+k)%3 {
+					t.Fatalf("HexTriant(%v) rot %d = %d, want %d", h, k, got, (t0+k)%3)
+				}
+			}
+		}
+	}
+
+	// Verify RotateHexMask is an exact 6-cycle for 60° increments (zero repair).
+	mask, err := engine.GenerateHexMask(37, 4242)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur := mask
+	for step := 1; step <= 6; step++ {
+		cur, err = engine.RotateHexMask(60, cur)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cur.Len() != mask.Len() || !engine.ConnectedHexes(cur.Offsets) {
+			t.Fatalf("step %d broke count/connectivity", step)
+		}
+	}
+	for i := range mask.Offsets {
+		if cur.Offsets[i] != mask.Offsets[i] {
+			t.Fatalf("6x60° did not return exact identity at %d: %v vs %v", i, cur.Offsets[i], mask.Offsets[i])
+		}
+	}
+}
+
+func TestFivePlayerVariantPreservesTerrain(t *testing.T) {
+	payload := makePayload(5, 109, 92119, true)
+	var input map[string]any
+	if err := json.Unmarshal(payload, &input); err != nil {
+		t.Fatal(err)
+	}
+	baseline, err := engine.Generate(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var preview struct {
+		Clusters []dm.CompactDescriptor `json:"clusters"`
+	}
+	if err := json.Unmarshal(baseline.Preview, &preview); err != nil {
+		t.Fatal(err)
+	}
+	amounts, kinds := make([]int, len(preview.Clusters)), make([]int, len(preview.Clusters))
+	for i, c := range preview.Clusters {
+		amounts[i] = c.Count / 2
+		kinds[i] = c.Type
+	}
+	amounts[0] = 0 // disable an entire mine cluster; its mountain halo must remain unchanged
+	input["variant"] = amounts
+	input["variantTypes"] = kinds
+	updated, _ := json.Marshal(input)
+	changed, err := engine.Generate(updated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, h := dm.MapDimensions(109, 5)
+	cells := w * h
+	for _, layer := range []int{0, 1, 2, 3, 8, 9, 12, 13} {
+		offset := 2352 + layer*(cells+16) + 16
+		if !bytes.Equal(baseline.SWD[offset:offset+cells], changed.SWD[offset:offset+cells]) {
+			t.Fatalf("5p variant changed terrain layer %d", layer)
+		}
+	}
+}
+
 func TestInvalidMiningExpansion(t *testing.T) {
 	for _, n := range []int{-1, 9} {
 		var p map[string]any

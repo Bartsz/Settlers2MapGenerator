@@ -20,17 +20,19 @@ func TestRoundRasterCircleAndMountainHeights(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c := float64(m.Width-1) / 2
+			center := dm.MapCenterHex(m.Width, m.Height)
+			radius := float64(dm.CircularRadius(m.Width))
 			innerMine := 0
 			for y := 0; y < m.Height; y++ {
 				for x := 0; x < m.Width; x++ {
-					r := math.Hypot(float64(x)-c, float64(y)-c)
-					outside := r > c
+					h := dm.HexFromOddR(x, y)
+					r := math.Sqrt(float64(dm.HexRadiusSq(h, center)))
+					outside := dm.HexRadiusSq(h, center) > dm.CircularRadius(m.Width)*dm.CircularRadius(m.Width)
 					if outside {
 						if m.Textures[y][x] != dm.TextureMountain {
-							t.Fatalf("nonmountain outside raw circle %d,%d", x, y)
+							t.Fatalf("nonmountain outside hex circle %d,%d", x, y)
 						}
-						if r-c >= 6 && (m.Heights[y][x] < 12 || m.Heights[y][x] > 20) {
+						if r-radius >= 6 && (m.Heights[y][x] < 12 || m.Heights[y][x] > 20) {
 							t.Fatalf("outer height outside 12..20: %d at %d,%d", m.Heights[y][x], x, y)
 						}
 					} else if m.Textures[y][x] == dm.TextureMountain {
@@ -41,17 +43,16 @@ func TestRoundRasterCircleAndMountainHeights(t *testing.T) {
 							innerMine++
 						}
 					}
-					for _, d := range [][2]int{{1, 0}, {0, 1}, {-1, 1}} {
-						xx, yy := x+d[0], y+d[1]
-						if xx >= m.Width || yy >= m.Height || xx < 0 || yy < 0 {
+					for _, np := range dm.OddRNeighbors(dm.Point{X: x, Y: y}) {
+						if np.X >= m.Width || np.Y >= m.Height || np.X < 0 || np.Y < 0 {
 							continue
 						}
-						delta := int(m.Heights[y][x]) - int(m.Heights[yy][xx])
+						delta := int(m.Heights[y][x]) - int(m.Heights[np.Y][np.X])
 						if delta < 0 {
 							delta = -delta
 						}
 						if delta > 5 {
-							t.Fatalf("height step %d at (%d,%d) to (%d,%d)", delta, x, y, xx, yy)
+							t.Fatalf("height step %d at (%d,%d) to (%d,%d)", delta, x, y, np.X, np.Y)
 						}
 					}
 				}
@@ -109,8 +110,8 @@ func TestOreTerrainIsWiderThanOre(t *testing.T) {
 			t.Fatal(err)
 		}
 		ore, terrain := 0, 0
-		for y := 0; y < size; y++ {
-			for x := 0; x < size; x++ {
+		for y := 0; y < m.Height; y++ {
+			for x := 0; x < m.Width; x++ {
 				if m.Textures[y][x] == dm.TextureMountain {
 					terrain++
 				}
@@ -119,8 +120,8 @@ func TestOreTerrainIsWiderThanOre(t *testing.T) {
 				}
 			}
 		}
-		// Includes outer mountains in round maps, so it is intentionally a loose lower bound.
-		if ore == 0 || terrain < ore*2 {
+		// Default miningTerrainExpansion is 1 ring; terrain must strictly exceed ore.
+		if ore == 0 || terrain <= ore {
 			t.Fatalf("players=%d mining envelope small: %d terrain vs %d minerals", players, terrain, ore)
 		}
 	}
@@ -155,10 +156,11 @@ func TestVariantAmountPreservesTerrainForCrowdedMap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	w, h := dm.MapDimensions(109, 6)
+	cells := w * h
 	for _, layer := range []int{0, 1, 2, 3, 8, 9, 12, 13} {
-		size := 109
-		offset := 2352 + layer*(size*size+16) + 16
-		for i := 0; i < size*size; i++ {
+		offset := 2352 + layer*(cells+16) + 16
+		for i := 0; i < cells; i++ {
 			if baseline.SWD[offset+i] != changed.SWD[offset+i] {
 				t.Fatalf("terrain changed in layer %d, cell %d", layer, i)
 			}

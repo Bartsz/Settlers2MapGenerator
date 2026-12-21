@@ -1,8 +1,12 @@
 package internalmapmanipulation
 
-// MineralTerrainMask expands the ore capacity mask by exactly the requested
-// number of hex-neighbour rings. Zero gives no additional mining ground.
-// The terrain uses full cluster capacity, independently of the active variant.
+// MineralTerrainHexMask expands a HexMask of ore capacity by exactly rings
+// hexagonal neighbour rings. Zero yields no additional mining ground.
+func MineralTerrainHexMask(resource HexMask, rings int) (HexMask, error) {
+	return ExpandHexMask(resource, rings)
+}
+
+// MineralTerrainMask is the legacy Shape wrapper for MineralTerrainHexMask.
 func MineralTerrainMask(resource Shape, rings, players int) (Shape, error) {
-	return ExpandShapeForPlayers(resource, rings, players)
+	return ExpandShape(resource, rings)
 }

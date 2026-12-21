@@ -3,6 +3,8 @@ package internalmapmanipulation
 import domain "settlers2-final-go/DomainModel"
 
 type Point = domain.Point
+type Hex = domain.Hex
+type HexMask = domain.HexMask
 type TextureType = domain.TextureType
 type TextureTriangles = domain.TextureTriangles
 type ResourceType = domain.ResourceType

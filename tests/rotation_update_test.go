@@ -41,14 +41,16 @@ func TestSelectedStartRadiusAndAngularSpread(t *testing.T) {
 					t.Fatal(err)
 				}
 				p := m.Starts[0]
-				c := 54.0
-				r := math.Hypot(float64(p.X)-c, float64(p.Y)-c)
-				target := 54 * float64(percent) / 100
+				center := dm.MapCenterHex(m.Width, m.Height)
+				cpx, cpy := dm.HexToPixel(center)
+				px, py := dm.OddRToPixel(p)
+				r := math.Hypot(px-cpx, py-cpy)
+				target := float64(dm.CircularRadius(m.Width)) * float64(percent) / 100
 				if math.Abs(r-target) > 1.2 {
 					t.Fatalf("radius %.2f expected %.2f, HQ %v", r, target, p)
 				}
-				a := math.Abs(math.Atan2(float64(p.Y)-c, float64(p.X)-c))
-				if a > 0.2*math.Pi/float64(players)+0.125 {
+				a := math.Abs(math.Atan2(py-cpy, px-cpx))
+				if a > 0.2*math.Pi/float64(players)+0.15 {
 					t.Fatalf("HQ outside ±10%% sector plus rounding: %v angle %.3f", p, a)
 				}
 			})

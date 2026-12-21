@@ -65,13 +65,23 @@ function applyDefaultSettings(cfg = DEFAULT_SETTINGS) {
 }
 
 
+function hexDimensionsFor(d, sym) {
+  const hy = Math.sqrt(3) / 2;
+  if ([3, 5, 6].includes(sym)) {
+    const halfH = Math.ceil(((d - 1) / 2) / hy);
+    return [d, 2 * halfH + 1];
+  }
+  const halfH = Math.round(d / (2 * hy));
+  return [d, sym === 4 ? 2 * halfH + 1 : 2 * halfH];
+}
+
 function syncSymmetryLimits() {
-  const exact = [3, 5, 6].includes(Number($('sym').value));
+  const sym = Number($('sym').value);
+  const exact = [3, 5, 6].includes(sym);
   const slider = $('diameter'); slider.min = exact ? 65 : 64; slider.max = exact ? 139 : 140; slider.step = 2;
   document.querySelectorAll('[data-sym]').forEach(b => { b.classList.toggle('selected', b.dataset.sym === $('sym').value); b.setAttribute('aria-pressed', String(b.dataset.sym === $('sym').value)) });
   $('roundStartSettings').hidden = !exact;
-  $('projectionMode').disabled = !exact;
-  $('projectionMode').value = 'raw';
+  $('projectionMode').disabled = false;
   const oldSize = Number(slider.value);
   slider.value = Math.max(Number(slider.min), Math.min(Number(slider.max), oldSize + (oldSize % 2 === (exact ? 1 : 0) ? 0 : 1)));
   updateDiameterLabel();
@@ -80,7 +90,12 @@ function selectSymmetry(n) {
   $('sym').value = String(n); syncSymmetryLimits(); refresh(true)
 }
 function updateDiameterLabel() {
-  const d = Number($('diameter').value), rot = [3, 5, 6].includes(Number($('sym').value)); $('diameterValue').textContent = d; $('diameterHint').textContent = rot ? 'Map ' + d + '×' + d + ' (odd dimensions). Circular playable area with mountains outside.' : 'Map ' + d + '×' + d + ' (even dimensions). Fully usable square; mirrored sectors.';
+  const d = Number($('diameter').value), sym = Number($('sym').value), rot = [3, 5, 6].includes(sym);
+  const [w, h] = hexDimensionsFor(d, sym);
+  $('diameterValue').textContent = d;
+  $('diameterHint').textContent = rot
+    ? 'SWD ' + w + '×' + h + ' (hex-proportioned). Circular playable hex disk with outer mountains.'
+    : 'SWD ' + w + '×' + h + ' (hex-proportioned ~1:1). Fully usable hex-mirrored rectangle.';
 }
 applyDefaultSettings();
 syncSymmetryLimits();
@@ -226,18 +241,32 @@ async function refresh(reset = false) { if (working) { pendingRefresh = { reset:
 const depositColors = ['#000000', '#272727', '#eb6434', '#ffd34a', '#b77aff', '#f4f4e8', '#25d9ff', '#ff75ba'];
 const depositNames = ['', 'Coal', 'Iron', 'Gold', 'Granite (Mine)', 'Surface Stones', 'Fish', 'Wildlife'];
 $('legend').innerHTML = depositNames.slice(1).map((n, i) => `<span class="legend-item"><i class="swatch" style="background:${depositColors[i + 1]}"></i>${n}</span>`).join('') + '<span class="legend-item"><i class="swatch" style="background:#184a23"></i>Forest with Wildlife</span>' + '<span class="legend-item"><i class="swatch" style="background:transparent;border-style:dashed"></i>No Deposit</span>';
-// Circular map generation, sectors and SWD coordinates use the same raw X/Y
-// geometry. Hex projection is an OPTIONAL inspection mode; it may distort
-// an actually round X/Y map and does not affect generation or export.
-const HEX_Y = Math.sqrt(3) / 2, MAP_PIXELS = 720; let mapUnits = 109, mapScale = 720 / 109, mapCenter = 54;
-function axialToScreen(x, y, hex) {
-  if (!hex) return [(x + .5) * mapScale, (y + .5) * mapScale];
-  const q = x - mapCenter, r = y - mapCenter;
-  return [MAP_PIXELS / 2 + mapScale * (q + r / 2), MAP_PIXELS / 2 + mapScale * HEX_Y * r];
+// Map generation, sectors and SWD geometry operate natively on the Settlers II
+// odd-r hexagonal grid (odd rows shifted +0.5 horizontally, row spacing sqrt(3)/2).
+// Hexagonal Grid is the default true-scale view; Raw SWD Array shows stored [y][x].
+const HEX_Y = Math.sqrt(3) / 2, MAP_PIXELS = 720;
+let mapW = 109, mapH = 127, hexScale = 1, hexOffX = 0, hexOffY = 0, rawScale = 1, rawOffX = 0, rawOffY = 0;
+
+function updateProjectionMetrics(w, h) {
+  mapW = w; mapH = h;
+  const physW = w + 0.5;
+  const physH = (h - 1) * HEX_Y + 1;
+  hexScale = MAP_PIXELS / Math.max(physW, physH);
+  hexOffX = (MAP_PIXELS - physW * hexScale) / 2;
+  hexOffY = (MAP_PIXELS - physH * hexScale) / 2;
+  rawScale = MAP_PIXELS / Math.max(w, h);
+  rawOffX = (MAP_PIXELS - w * rawScale) / 2;
+  rawOffY = (MAP_PIXELS - h * rawScale) / 2;
+}
+function oddRToScreen(x, y, hex) {
+  if (!hex) return [rawOffX + (x + 0.5) * rawScale, rawOffY + (y + 0.5) * rawScale];
+  return [hexOffX + (x + 0.5 * (y & 1) + 0.5) * hexScale, hexOffY + (y * HEX_Y + 0.5) * hexScale];
+}
+function physHexToScreen(px, py, hex) {
+  if (!hex) return [rawOffX + (px + 0.5) * rawScale, rawOffY + (py / HEX_Y + 0.5) * rawScale];
+  return [hexOffX + (px + 0.5) * hexScale, hexOffY + (py + 0.5) * hexScale];
 }
 function cubeRound(q, r) {
-  // Correct nearest axial hex; independently rounding q and r would produce
-  // seams and off-by-one resource marks along the projected sector borders.
   const s = -q - r;
   let qi = Math.round(q), ri = Math.round(r), si = Math.round(s);
   const dq = Math.abs(q - qi), dr = Math.abs(r - ri), ds = Math.abs(s - si);
@@ -246,79 +275,87 @@ function cubeRound(q, r) {
   return [qi, ri];
 }
 function screenToMap(px, py, hex) {
-  if (!hex) return [Math.floor(px / mapScale), Math.floor(py / mapScale)];
-  const u = (px - MAP_PIXELS / 2) / mapScale;
-  const v = (py - MAP_PIXELS / 2) / mapScale;
-  const r = v / HEX_Y;
-  const [q0, r0] = cubeRound(u - r / 2, r);
-  return [mapCenter + q0, mapCenter + r0];
+  if (!hex) return [Math.floor((px - rawOffX) / rawScale), Math.floor((py - rawOffY) / rawScale)];
+  const ux = (px - hexOffX) / hexScale - 0.5;
+  const uy = (py - hexOffY) / hexScale - 0.5;
+  const rf = uy / HEX_Y;
+  const [q, r] = cubeRound(ux - rf / 2, rf);
+  return [q + ((r - (r & 1)) >> 1), r];
 }
 function useHexProjection() { return $('projectionMode').value === 'hex'; }
 function draw(m) {
-  mapUnits = m.width; mapScale = MAP_PIXELS / mapUnits; mapCenter = (mapUnits - 1) / 2;
+  updateProjectionMetrics(m.width, m.height);
   const ctx = $('map').getContext('2d');
   const hex = useHexProjection();
   const pixels = ctx.createImageData(MAP_PIXELS, MAP_PIXELS);
   const rgb = [[128, 180, 78], [52, 124, 50], [154, 202, 92], [24, 74, 35], [120, 124, 131], [38, 124, 186], [166, 143, 102]];
   const view = $('viewMode').value, overlay = m.deposits || [];
   const cols = depositColors.map(c => [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)]);
-  // Native-quality raster resampling makes projected resources match SWD cells.
-  // Rendering 720x720 keeps individual tiles legible without smoothing.
+  const bg = view === 'resources' ? [26, 36, 42] : [96, 100, 106];
   for (let py = 0; py < MAP_PIXELS; py++) {
     for (let px = 0; px < MAP_PIXELS; px++) {
-      const [x, y] = screenToMap(px + .5, py + .5, hex);
-      const inside = x >= 0 && x < mapUnits && y >= 0 && y < mapUnits;
-      const i = inside ? y * mapUnits + x : -1;
-      const dep = inside ? (overlay[i] || 0) : 0;
-      let v = inside ? (rgb[m.tiles[i]] || rgb[4]) : rgb[4];
-      if (view === 'resources') v = dep ? cols[dep] : [36, 51, 59];
-      else if (view === 'both' && dep && !(m.tiles[i] === 3 && dep === 7)) v = cols[dep];
+      const [x, y] = screenToMap(px + 0.5, py + 0.5, hex);
+      const inside = x >= 0 && x < mapW && y >= 0 && y < mapH;
+      let v = bg;
+      if (inside) {
+        const i = y * mapW + x;
+        const dep = overlay[i] || 0;
+        v = rgb[m.tiles[i]] || rgb[4];
+        if (view === 'resources') v = dep ? cols[dep] : [36, 51, 59];
+        else if (view === 'both' && dep && !(m.tiles[i] === 3 && dep === 7)) v = cols[dep];
+      }
       const off = (py * MAP_PIXELS + px) * 4;
       pixels.data[off] = v[0]; pixels.data[off + 1] = v[1]; pixels.data[off + 2] = v[2]; pixels.data[off + 3] = 255;
     }
   }
   ctx.putImageData(pixels, 0, 0);
-  // Symmetry lines denote SECTOR BOUNDARIES, not headquarters axes.
+  // Symmetry lines denote exact sector boundaries in physical hex space.
   ctx.strokeStyle = '#eff8fa'; ctx.lineWidth = 2; ctx.setLineDash([9, 7]);
   const sym = Number($('sym').value);
   if (sym === 2 || sym === 4) {
-    ctx.beginPath(); ctx.moveTo(360, 0); ctx.lineTo(360, 720); ctx.stroke();
-    if (sym === 4) { ctx.beginPath(); ctx.moveTo(0, 360); ctx.lineTo(720, 360); ctx.stroke(); }
+    const midPx = sym === 2 ? (mapW - 0.5) / 2 : (mapW - 1) / 2;
+    const [vx0, vy0] = physHexToScreen(midPx, -0.5, hex);
+    const [vx1, vy1] = physHexToScreen(midPx, (mapH - 1) * HEX_Y + 0.5, hex);
+    ctx.beginPath(); ctx.moveTo(vx0, vy0); ctx.lineTo(vx1, vy1); ctx.stroke();
+    if (sym === 4) {
+      const midPy = Math.floor(mapH / 2) * HEX_Y;
+      const [hx0, hy0] = physHexToScreen(-0.5, midPy, hex);
+      const [hx1, hy1] = physHexToScreen(mapW, midPy, hex);
+      ctx.beginPath(); ctx.moveTo(hx0, hy0); ctx.lineTo(hx1, hy1); ctx.stroke();
+    }
   } else {
-    // Compute every overlay point in the exact X/Y system used by generation.
-    // Optional hex preview transforms these points, not the generated map.
-    const c = (mapUnits - 1) / 2, radius = c;
-    const project = (x, y) => axialToScreen(x, y, hex);
-    const [cx, cy] = project(c, c);
+    const cx = (mapW - 1) / 2, cy = (mapH - 1) / 2;
+    const cpx = cx + 0.5 * (cy & 1), cpy = cy * HEX_Y, radius = (mapW - 1) / 2;
+    const [scx, scy] = physHexToScreen(cpx, cpy, hex);
     for (let i = 0; i < sym; i++) {
-      const a = (i + .5) * Math.PI * 2 / sym;
-      const [ex, ey] = project(c + (radius + 1) * Math.cos(a), c + (radius + 1) * Math.sin(a));
-      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(ex, ey); ctx.stroke();
+      const a = (i + 0.5) * Math.PI * 2 / sym;
+      const [ex, ey] = physHexToScreen(cpx + (radius + 1) * Math.cos(a), cpy + (radius + 1) * Math.sin(a), hex);
+      ctx.beginPath(); ctx.moveTo(scx, scy); ctx.lineTo(ex, ey); ctx.stroke();
     }
     ctx.strokeStyle = '#fff8cb'; ctx.lineWidth = 2; ctx.setLineDash([5, 8]); ctx.beginPath();
     for (let j = 0; j <= 180; j++) {
       const a = j * 2 * Math.PI / 180;
-      const [px, py] = project(c + radius * Math.cos(a), c + radius * Math.sin(a));
+      const [px, py] = physHexToScreen(cpx + radius * Math.cos(a), cpy + radius * Math.sin(a), hex);
       if (j === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
     }
     ctx.closePath(); ctx.stroke();
   }
   ctx.setLineDash([]);
   (m.harbors || []).forEach(h => {
-    const [x, y] = axialToScreen(h[0], h[1], hex);
+    const [x, y] = oddRToScreen(h[0], h[1], hex);
     ctx.beginPath(); ctx.arc(x, y, 8, 0, Math.PI * 2); ctx.fillStyle = '#54e2b9'; ctx.fill(); ctx.strokeStyle = '#062d30'; ctx.lineWidth = 2; ctx.stroke(); ctx.fillStyle = '#062d30'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = 'bold 10px Segoe UI'; ctx.fillText('P', x, y);
   });
   (m.hq || []).forEach((h, i) => {
-    const [x, y] = axialToScreen(h[0], h[1], hex);
+    const [x, y] = oddRToScreen(h[0], h[1], hex);
     ctx.beginPath(); ctx.arc(x, y, 12, 0, Math.PI * 2); ctx.fillStyle = '#fff0b8'; ctx.fill(); ctx.fillStyle = '#263027'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = 'bold 15px Segoe UI'; ctx.fillText(i + 1, x, y);
   });
-  $('stats').textContent = 'Variant: ' + (current + 1) + ' / ' + variants.length + ' · Mining clusters: ' + m.clusters.length + ' · Source sector: ' + ((m.symmetryReport?.templateSourceSector ?? 0) + 1) + ' · Size: ' + m.width + '×' + m.height + ' · Area: ' + (sym === 2 || sym === 4 ? 'square' : 'circle + outer mountains') + ' · Surface stone: ' + (m.clusters || []).filter(c => c.type === 4).length + ' clusters · Lakes: ' + (m.lakesReport?.perPlayer ?? '—') + ' × ' + (m.lakesReport?.tilesPerLake ?? '—') + ' tiles · Height: ' + $('landLevel').value + ' · Projection: ' + (useHexProjection() ? 'hexagonal' : 'raw grid');
+  $('stats').textContent = 'Variant: ' + (current + 1) + ' / ' + variants.length + ' · Mining clusters: ' + m.clusters.length + ' · Source sector: ' + ((m.symmetryReport?.templateSourceSector ?? 0) + 1) + ' · SWD: ' + m.width + '×' + m.height + ' · Area: ' + (sym === 2 || sym === 4 ? 'hex rectangle (~1:1)' : 'hex circle + outer mountains') + ' · Surface stone: ' + (m.clusters || []).filter(c => c.type === 4).length + ' clusters · Lakes: ' + (m.lakesReport?.perPlayer ?? '—') + ' × ' + (m.lakesReport?.tilesPerLake ?? '—') + ' tiles · Height: ' + $('landLevel').value + ' · Projection: ' + (useHexProjection() ? 'hexagonal (Settlers II)' : 'raw SWD array');
   const info = m.symmetryReport;
   if (info) {
     const per = (key) => info[key] || [];
     const series = ['lakes', 'water', 'coal', 'iron', 'gold', 'granite', 'rocks', 'fish', 'animals'];
     const same = series.every(k => per(k).length === info.players && per(k).every(v => Number.isFinite(v) && v === per(k)[0]));
-    $('balance').innerHTML = '<p><strong>' + (same ? ([3, 5, 6].includes(info.players) ? 'EQUAL RESOURCE COUNTS (RASTERIZED ROTATION)' : 'EQUAL RESOURCE COUNTS AND MIRRORING') : 'WARNING: SECTOR IMBALANCE') + '</strong> — ' + info.playablePerPlayer + ' playable tiles per player (excluding the outer mountain belt). Verified on the generated map model.</p>' +
+    $('balance').innerHTML = '<p><strong>' + (same ? (info.players === 5 ? 'EQUAL RESOURCE COUNTS (HEX ROTATION WITH REPAIR)' : 'EQUAL RESOURCE COUNTS (EXACT HEXAGONAL SYMMETRY)') : 'WARNING: SECTOR IMBALANCE') + '</strong> — ' + info.playablePerPlayer + ' playable hexes per player (excluding the outer mountain belt). Verified on the generated map model.</p>' +
       '<table><thead><tr><th>Player</th><th>Lakes</th><th>Water</th><th>Coal</th><th>Iron</th><th>Gold</th><th>Granite</th><th>Stone</th><th>Fish</th><th>Wildlife</th></tr></thead><tbody>' + Array.from({ length: info.players }, (_, i) => '<tr><td>' + (i + 1) + '</td>' + series.map(k => '<td>' + (per(k)[i] ?? '—') + '</td>').join('') + '</tr>').join('') + '</tbody></table>';
   } else $('balance').textContent = 'No symmetry report.';
 }
@@ -327,7 +364,7 @@ function openDrawer() { $('drawer').classList.add('show'); $('shade').classList.
 function drawTable() { if (!clusters.length) return; const escapeHTML = s => String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'); let h = '<table><thead><tr><th>Variant</th>' + clusters.map((c, i) => `<th>Cluster ${i + 1}<div class="tiny">${names[c.type]}<br>max ${c.capacity}</div></th>`).join('') + '</tr></thead><tbody>'; variants.forEach((variant, r) => { h += `<tr class="${r === current ? 'active' : ''}"><td><label><input type="radio" name="variant" ${r === current ? 'checked' : ''} onchange="pick(${r})"> ${r + 1}</label></td>` + variant.map((entry, i) => `<td><select aria-label="Cluster type" onchange="setType(${r},${i},this.value)">${names.map((n, k) => `<option value="${k}" ${entry.type === k ? 'selected' : ''} ${((k === 4) != (clusters[i].type === 4)) ? 'disabled' : ''}>${escapeHTML(n)}</option>`).join('')}</select><div><input aria-label="Tile count" type="number" min="0" max="${clusters[i].capacity}" value="${entry.count}" onchange="setAmount(${r},${i},this.value)"> / ${clusters[i].capacity}</div></td>`).join('') + '</tr>' }); $('variantTable').innerHTML = h + '</tbody></table>'; }
 function pick(i) { current = i; applyVariant() } function setType(r, i, v) { variants[r][i].type = Number(v); drawTable(); if (r === current) refresh() } function setAmount(r, i, v) { variants[r][i].count = Math.max(0, Math.min(clusters[i].capacity, Number(v) || 0)); drawTable(); if (r === current) refresh() } function addVariant() { if (!variants.length) return; variants.push(variants[current].map(v => ({ ...v }))); current = variants.length - 1; drawTable() } function applyVariant() { refresh(); drawTable() }
 function newMap() { $('seed').value = Math.floor(Math.random() * 2147483647); refresh(true) }
-async function downloadSWD() { try { if (working) throw Error('Generation is still in progress'); if (!last || previewParamsKey !== JSON.stringify(params())) { const ok = await refresh(); if (!ok) throw Error('Could not update preview — export cancelled') } let blob = await generateSWDBlob(params()); saveBlob(blob, 'Settlers_' + $('seed').value + '_' + $('sym').value + 'p_' + $('diameter').value + 'x' + $('diameter').value + '_D' + $('diameter').value + '_H' + $('landLevel').value + '.swd'); $('status').textContent = 'SWD saved from the displayed preview.' } catch (e) { showGenerationError('Export error: ' + e.message) } }
+async function downloadSWD() { try { if (working) throw Error('Generation is still in progress'); if (!last || previewParamsKey !== JSON.stringify(params())) { const ok = await refresh(); if (!ok) throw Error('Could not update preview — export cancelled') } let blob = await generateSWDBlob(params()); saveBlob(blob, 'Settlers_' + $('seed').value + '_' + $('sym').value + 'p_' + last.width + 'x' + last.height + '_D' + $('diameter').value + '_H' + $('landLevel').value + '.swd'); $('status').textContent = 'SWD saved from the displayed preview.' } catch (e) { showGenerationError('Export error: ' + e.message) } }
 function saveBlob(blob, name) { let url = URL.createObjectURL(blob); let a = document.createElement('a'); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 3000) }
 function saveProject() { saveBlob(new Blob([JSON.stringify({ version: 3, settings: params(), clusters, variants, current }, null, 2)], { type: 'application/json' }), 'Settlers_project_' + $('seed').value + '.json') }
 async function loadProject(e) {

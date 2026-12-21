@@ -3,6 +3,8 @@ package internalmapmanipulation
 import (
 	"fmt"
 	"math"
+
+	domain "settlers2-final-go/DomainModel"
 )
 
 type rotationTrig struct{ sin, cos float64 }
@@ -18,70 +20,146 @@ var symmetryTrig = func() [7][6]rotationTrig {
 	return out
 }()
 
-// RotatePoint is kept as a 150-cell compatibility API for existing callers.
+// RotatePoint is kept as a compatibility API for existing callers.
 func RotatePoint(p Point, player, players int) (Point, error) {
-	return RotatePointSized(p, player, players, 150)
+	size := 150
+	if players == 3 || players == 5 || players == 6 {
+		size = 149
+	}
+	return RotatePointSized(p, player, players, size)
 }
 
-// RotatePointSized reflects two-player halves across BOTH axes, four-player
-// quarters sequentially across vertical and horizontal axes, and rotates the
-// actual axial hex grid for 3/6 players; five players use rounded polar rotation.
+// RotatePointSized maps p from sector 0 to player's sector using the canonical
+// rectangular SWD dimensions for (size, players).
 func RotatePointSized(p Point, player, players, size int) (Point, error) {
-	if players < 2 || players > 6 || player < 0 || player >= players || size < 3 {
+	w, h := domain.MapDimensions(size, players)
+	return TransformPoint(p, player, players, w, h)
+}
+
+// TransformPoint maps an odd-r map coordinate p from sector 0 to player's
+// sector using true hexagonal lattice symmetries:
+//   - 2p (even W, even H): exact 180-degree odd-r point reflection (W-1-x, H-1-y).
+//   - 4p (even W, odd H): exact odd-r horizontal and vertical hex reflections.
+//   - 3p / 6p (odd W, odd H): exact 120° / 60° cube rotations around MapCenterHex.
+//   - 5p (odd W, odd H): 72° physical hex rotation rounded with CubeRound.
+func TransformPoint(p Point, player, players, width, height int) (Point, error) {
+	if players < 2 || players > 6 || player < 0 || player >= players || width < 3 || height < 3 {
 		return Point{}, fmt.Errorf("invalid player symmetry or size")
 	}
+	if player == 0 {
+		return p, nil
+	}
 	if players == 2 {
-		if player == 0 {
-			return p, nil
-		}
-		return Point{X: size - 1 - p.X, Y: size - 1 - p.Y}, nil
+		return Point{X: width - 1 - p.X, Y: height - 1 - p.Y}, nil
 	}
 	if players == 4 {
+		rx := width - 1 - p.X
+		if p.Y&1 == 1 {
+			rx = width - 2 - p.X
+		}
 		switch player {
-		case 0:
-			return p, nil
 		case 1:
-			return Point{X: size - 1 - p.X, Y: p.Y}, nil
+			return Point{X: rx, Y: p.Y}, nil
 		case 2:
-			return Point{X: size - 1 - p.X, Y: size - 1 - p.Y}, nil
+			return Point{X: rx, Y: height - 1 - p.Y}, nil
 		default:
-			return Point{X: p.X, Y: size - 1 - p.Y}, nil
+			return Point{X: p.X, Y: height - 1 - p.Y}, nil
 		}
 	}
-	// Circular maps are generated and displayed in the native square X/Y
-	// raster. Rotate in that same Cartesian space; the connected-mask
-	// rasterizer fixes rounding collisions when the angle is not 90 degrees.
-	c := float64(size-1) / 2
-	angle := symmetryTrig[players][player]
-	dx, dy := float64(p.X)-c, float64(p.Y)-c
-	return Point{
-		X: int(math.Round(c + dx*angle.cos - dy*angle.sin)),
-		Y: int(math.Round(c + dx*angle.sin + dy*angle.cos)),
-	}, nil
-}
-func cubeRoundAxial(q, r float64) (int, int) {
-	x, z := math.Round(q), math.Round(r)
-	y := math.Round(-q - r)
-	dx, dy, dz := math.Abs(x-q), math.Abs(y-(-q-r)), math.Abs(z-r)
-	if dx > dy && dx > dz {
-		x = -y - z
-	} else if dy > dz {
-		y = -x - z
-	} else {
-		z = -x - y
+	h := domain.HexFromPoint(p)
+	th, err := TransformHex(h, player, players, width, height)
+	if err != nil {
+		return Point{}, err
 	}
-	return int(x), int(z)
+	return th.ToOddR(), nil
 }
-func inMasterSectorSized(p Point, players, size int) bool {
-	half := size / 2
+
+// TransformHex maps an axial Hex from sector 0 to player's sector.
+func TransformHex(h Hex, player, players, width, height int) (Hex, error) {
+	if players < 2 || players > 6 || player < 0 || player >= players || width < 3 || height < 3 {
+		return Hex{}, fmt.Errorf("invalid player symmetry or size")
+	}
+	if player == 0 {
+		return h, nil
+	}
+	if players == 2 || players == 4 {
+		p, err := TransformPoint(h.ToOddR(), player, players, width, height)
+		if err != nil {
+			return Hex{}, err
+		}
+		return domain.HexFromPoint(p), nil
+	}
+	center := domain.MapCenterHex(width, height)
+	if players == 6 {
+		return h.Rotate60(center, player), nil
+	}
+	if players == 3 {
+		return h.Rotate60(center, 2*player), nil
+	}
+	// 5 players: rotate in physical hexagonal coordinates and round to nearest hex.
+	cpx, cpy := domain.HexToPixel(center)
+	px, py := domain.HexToPixel(h)
+	dx, dy := px-cpx, py-cpy
+	trig := symmetryTrig[players][player]
+	rx := cpx + dx*trig.cos - dy*trig.sin
+	ry := cpy + dx*trig.sin + dy*trig.cos
+	return domain.PixelToHex(rx, ry), nil
+}
+
+func ownerOfPoint(p Point, players, width, height int) int {
 	if players == 2 {
-		return p.X >= half
+		if p.X >= width/2 {
+			return 0
+		}
+		return 1
 	}
 	if players == 4 {
-		return p.X >= half && p.Y >= half
+		halfW := width / 2
+		cy := height / 2
+		if p.Y == cy {
+			return -1
+		}
+		if p.Y&1 == 1 && (p.X == halfW-1 || p.X == width-1) {
+			return -1
+		}
+		right := p.X >= halfW
+		bottom := p.Y > cy
+		if right && bottom {
+			return 0
+		}
+		if !right && bottom {
+			return 1
+		}
+		if !right && !bottom {
+			return 2
+		}
+		return 3
 	}
-	c := float64(size-1) / 2
-	angle := math.Atan2(float64(p.Y)-c, float64(p.X)-c)
-	return math.Abs(angle) < math.Pi/float64(players)*.999
+	return ownerOfHex(domain.HexFromPoint(p), players, width, height)
 }
-func inMasterSector(p Point, players int) bool { return inMasterSectorSized(p, players, 150) }
+
+func ownerOfHex(h Hex, players, width, height int) int {
+	if players == 2 || players == 4 {
+		return ownerOfPoint(h.ToOddR(), players, width, height)
+	}
+	center := domain.MapCenterHex(width, height)
+	if h == center {
+		return -1
+	}
+	if players == 6 {
+		return domain.HexSextant(h, center)
+	}
+	if players == 3 {
+		return domain.HexTriant(h, center)
+	}
+	// 5 players: physical hex polar wedges centered on 0°, 72°, 144°, 216°, 288°.
+	cpx, cpy := domain.HexToPixel(center)
+	px, py := domain.HexToPixel(h)
+	angle := math.Atan2(py-cpy, px-cpx)
+	wedge := 2 * math.Pi / float64(players)
+	return int(math.Floor((angle+wedge/2+2*math.Pi)/wedge)) % players
+}
+
+func inMasterSectorHex(h Hex, players, width, height int) bool {
+	return ownerOfHex(h, players, width, height) == 0
+}
