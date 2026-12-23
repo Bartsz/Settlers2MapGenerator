@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	domain "settlers2-final-go/DomainModel"
 )
 
 // CLI mode is optional: the normal executable starts the local editor UI.
@@ -61,6 +63,7 @@ func ExportFromCLI() error {
 	if err := os.WriteFile(*out, snap.SWD, 0644); err != nil {
 		return err
 	}
-	fmt.Printf("SWD zapisano: %s (%d bajtow, %d graczy, %dx%d)\n", *out, len(snap.SWD), *players, *diameter, *diameter)
+	w, h := domain.MapDimensions(*diameter, *players)
+	fmt.Printf("SWD zapisano: %s (%d bajtow, %d graczy, %dx%d)\n", *out, len(snap.SWD), *players, w, h)
 	return nil
 }

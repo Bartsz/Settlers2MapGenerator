@@ -3,15 +3,15 @@ package internalmapmanipulation
 import (
 	"container/heap"
 	"fmt"
+	"math"
 	"math/rand"
 
 	domain "settlers2-final-go/DomainModel"
 )
 
 type hexQueueItem struct {
-	h      Hex
-	radius int
-	tie    int
+	h           Hex
+	radius, tie int
 }
 type hexQueue []hexQueueItem
 
@@ -23,22 +23,17 @@ func (q hexQueue) Less(i, j int) bool {
 	if q[i].tie != q[j].tie {
 		return q[i].tie < q[j].tie
 	}
-	if q[i].h.R != q[j].h.R {
-		return q[i].h.R < q[j].h.R
-	}
-	return q[i].h.Q < q[j].h.Q
+	return q[i].h.Less(q[j].h)
 }
 func (q hexQueue) Swap(i, j int) { q[i], q[j] = q[j], q[i] }
 func (q *hexQueue) Push(v any)   { *q = append(*q, v.(hexQueueItem)) }
 func (q *hexQueue) Pop() any     { n := len(*q); v := (*q)[n-1]; *q = (*q)[:n-1]; return v }
 
 // Shape is the legacy odd-square [][]bool mask kept for API/test compatibility.
-// Internal map generation uses native domain.HexMask directly.
 type Shape = [][]bool
 
 // GenerateHexMask builds a compact, 6-neighbour-connected hexagonal footprint
-// centred at (0,0). Offsets are stored in connected outward order so any prefix
-// Offsets[:k] is also connected.
+// centred at (0,0). Offsets are ordered outward so any prefix Offsets[:k] is connected.
 func GenerateHexMask(tiles int, seed int64) (HexMask, error) {
 	if tiles < 1 {
 		return HexMask{}, fmt.Errorf("shape requires at least one tile")
@@ -63,7 +58,7 @@ func GenerateHexMask(tiles int, seed int64) (HexMask, error) {
 	}
 	enqueue(Hex{})
 	offsets := make([]Hex, 0, tiles)
-	for placed := 0; placed < tiles; placed++ {
+	for len(offsets) < tiles {
 		if q.Len() == 0 {
 			return HexMask{}, fmt.Errorf("cannot produce %d tiles", tiles)
 		}
@@ -76,6 +71,35 @@ func GenerateHexMask(tiles int, seed int64) (HexMask, error) {
 	return HexMask{Offsets: offsets}, nil
 }
 
+// expandHexes grows base by steps hexagonal neighbour rings in deterministic BFS order.
+func expandHexes(base []Hex, steps int) []Hex {
+	out := make([]Hex, 0, len(base)*(1+steps))
+	seen := make(map[Hex]bool, len(base)*2)
+	frontier := make([]Hex, 0, len(base))
+	for _, h := range base {
+		if !seen[h] {
+			seen[h] = true
+			out = append(out, h)
+			frontier = append(frontier, h)
+		}
+	}
+	for t := 0; t < steps; t++ {
+		next := make([]Hex, 0, len(frontier)*2)
+		for _, h := range frontier {
+			for _, d := range domain.HexDirs {
+				nh := h.Add(d)
+				if !seen[nh] {
+					seen[nh] = true
+					out = append(out, nh)
+					next = append(next, nh)
+				}
+			}
+		}
+		frontier = next
+	}
+	return out
+}
+
 // ExpandHexMask grows a HexMask by exact hexagonal neighbour rings.
 func ExpandHexMask(mask HexMask, steps int) (HexMask, error) {
 	if mask.Len() == 0 {
@@ -84,43 +108,15 @@ func ExpandHexMask(mask HexMask, steps int) (HexMask, error) {
 	if steps < 0 || steps > 16 {
 		return HexMask{}, fmt.Errorf("invalid expansion %d", steps)
 	}
-	out := make([]Hex, len(mask.Offsets))
-	copy(out, mask.Offsets)
-	if steps == 0 {
-		return HexMask{Offsets: out}, nil
-	}
-	present := make(map[Hex]bool, len(out)*2)
-	frontier := make([]Hex, 0, len(out))
-	for _, h := range out {
-		if !present[h] {
-			present[h] = true
-			frontier = append(frontier, h)
-		}
-	}
-	for t := 0; t < steps; t++ {
-		next := make([]Hex, 0, len(frontier)*2)
-		for _, h := range frontier {
-			for _, d := range domain.HexDirs {
-				n := h.Add(d)
-				if !present[n] {
-					present[n] = true
-					out = append(out, n)
-					next = append(next, n)
-				}
-			}
-		}
-		frontier = next
-	}
-	return HexMask{Offsets: out}, nil
+	return HexMask{Offsets: expandHexes(mask.Offsets, steps)}, nil
 }
 
-// ConnectedHexPrefix returns a connected subset of mask containing tiles cells.
-func ConnectedHexPrefix(mask HexMask, tiles int) (HexMask, error) {
-	return mask.Prefix(tiles)
+// MineralTerrainHexMask expands an ore capacity mask by rings hex-neighbour rings.
+func MineralTerrainHexMask(resource HexMask, rings int) (HexMask, error) {
+	return ExpandHexMask(resource, rings)
 }
 
-// ConnectedHexes verifies that a slice of Hex coordinates is unique and
-// 6-neighbour connected on the hexagonal lattice.
+// ConnectedHexes verifies that hexes are unique and 6-neighbour connected.
 func ConnectedHexes(hexes []Hex) bool {
 	if len(hexes) == 0 {
 		return true
@@ -135,9 +131,8 @@ func ConnectedHexes(hexes []Hex) bool {
 	seen := map[Hex]bool{hexes[0]: true}
 	queue := []Hex{hexes[0]}
 	for i := 0; i < len(queue); i++ {
-		h := queue[i]
 		for _, d := range domain.HexDirs {
-			n := h.Add(d)
+			n := queue[i].Add(d)
 			if all[n] && !seen[n] {
 				seen[n] = true
 				queue = append(queue, n)
@@ -147,7 +142,44 @@ func ConnectedHexes(hexes []Hex) bool {
 	return len(seen) == len(hexes)
 }
 
-// --- Compatibility wrappers for legacy Shape ([][]bool) API & tests ---
+// growConnectedHexes greedily expands a connected set of count hexes from seed,
+// picking at each step the eligible frontier hex with minimum score (ties broken
+// by optional tieScore, then canonical Hex.Less order).
+func growConnectedHexes(seed Hex, count int, allowed func(Hex) bool, score func(Hex) float64, tieDist func(Hex) int) ([]Hex, error) {
+	result := make([]Hex, 1, count)
+	result[0] = seed
+	placed := map[Hex]bool{seed: true}
+	for len(result) < count {
+		best := math.MaxFloat64
+		bestTie := math.MaxInt
+		var winner Hex
+		found := false
+		for _, base := range result {
+			for _, d := range domain.HexDirs {
+				h := base.Add(d)
+				if placed[h] || (allowed != nil && !allowed(h)) {
+					continue
+				}
+				sc := score(h)
+				td := 0
+				if tieDist != nil {
+					td = tieDist(h)
+				}
+				if !found || sc < best || (sc == best && (td < bestTie || (td == bestTie && h.Less(winner)))) {
+					best, bestTie, winner, found = sc, td, h, true
+				}
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("cannot grow connected %d-hex shape (%d placed)", count, len(result))
+		}
+		placed[winner] = true
+		result = append(result, winner)
+	}
+	return result, nil
+}
+
+// --- Legacy Shape ([][]bool) compatibility adapters ---
 
 func hexMaskToShape(mask HexMask) Shape {
 	radius := 0
@@ -178,16 +210,25 @@ func shapeToHexMask(mask Shape) (HexMask, error) {
 	return HexMask{Offsets: offsets}, nil
 }
 
+func validateShape(mask Shape) error {
+	n := len(mask)
+	if n < 1 || n%2 == 0 {
+		return fmt.Errorf("shape must be an odd square")
+	}
+	for _, r := range mask {
+		if len(r) != n {
+			return fmt.Errorf("ragged shape")
+		}
+	}
+	return nil
+}
+
 func GenerateShape(tiles int, seed int64) (Shape, error) {
 	hm, err := GenerateHexMask(tiles, seed)
 	if err != nil {
 		return nil, err
 	}
 	return hexMaskToShape(hm), nil
-}
-
-func GenerateShapeForPlayers(tiles int, seed int64, players int) (Shape, error) {
-	return GenerateShape(tiles, seed)
 }
 
 func ExpandShape(mask Shape, steps int) (Shape, error) {
@@ -202,31 +243,18 @@ func ExpandShape(mask Shape, steps int) (Shape, error) {
 	return hexMaskToShape(expanded), nil
 }
 
-func ExpandShapeForPlayers(mask Shape, steps, players int) (Shape, error) {
-	return ExpandShape(mask, steps)
-}
-
-func validateShape(mask Shape) error {
-	n := len(mask)
-	if n < 1 || n%2 == 0 {
-		return fmt.Errorf("shape must be an odd square")
-	}
-	for _, r := range mask {
-		if len(r) != n {
-			return fmt.Errorf("ragged shape")
-		}
-	}
-	return nil
+func MineralTerrainMask(resource Shape, rings, _ int) (Shape, error) {
+	return ExpandShape(resource, rings)
 }
 
 func ConnectedPrefix(mask Shape, tiles int) (Shape, error) {
 	if err := validateShape(mask); err != nil {
 		return nil, err
 	}
-	n := len(mask)
 	if tiles < 0 {
 		return nil, fmt.Errorf("negative tile count")
 	}
+	n := len(mask)
 	out := grid[bool](n, n)
 	if tiles == 0 {
 		return out, nil
@@ -246,19 +274,14 @@ func ConnectedPrefix(mask Shape, tiles int) (Shape, error) {
 		for _, d := range domain.HexDirs {
 			nh := h.Add(d)
 			xx, yy := nh.Q+r, nh.R+r
-			if xx < 0 || yy < 0 || xx >= n || yy >= n || visited[nh] || !mask[yy][xx] {
-				continue
+			if xx >= 0 && yy >= 0 && xx < n && yy < n && !visited[nh] && mask[yy][xx] {
+				visited[nh] = true
+				queue = append(queue, nh)
 			}
-			visited[nh] = true
-			queue = append(queue, nh)
 		}
 	}
 	if count != tiles {
 		return nil, fmt.Errorf("shape capacity smaller than %d", tiles)
 	}
 	return out, nil
-}
-
-func ConnectedPrefixForPlayers(mask Shape, tiles, players int) (Shape, error) {
-	return ConnectedPrefix(mask, tiles)
 }

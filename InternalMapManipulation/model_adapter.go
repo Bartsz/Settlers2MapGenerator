@@ -3,6 +3,7 @@ package internalmapmanipulation
 import (
 	"encoding/binary"
 	"fmt"
+
 	domain "settlers2-final-go/DomainModel"
 )
 
@@ -54,25 +55,18 @@ func resourceAt(ore, objectIndex, objectType byte) (ResourceType, byte) {
 	}
 }
 
-// MapDataFromSWD reads a native file and converts it into editable typed grids.
+// MapDataFromSWD reads a native SWD file and converts it into editable typed grids.
 func MapDataFromSWD(data []byte) (*MapData, error) {
 	s, err := parseSwd(data)
 	if err != nil {
 		return nil, err
 	}
-	return mapDataFromLayers(s)
-}
-
-func mapDataFromLayers(s swd) (*MapData, error) {
-	if err := s.validate(); err != nil {
-		return nil, err
-	}
 	m := &MapData{
 		Width: s.width, Height: s.height,
 		Heights: grid[byte](s.width, s.height), Textures: grid[TextureType](s.width, s.height),
-		TextureTriangles: grid[TextureTriangles](s.width, s.height),
-		Resources:        grid[ResourceType](s.width, s.height), ResourceAmounts: grid[byte](s.width, s.height),
-		Animals: grid[AnimalType](s.width, s.height), Original: grid[domain.OriginalCell](s.width, s.height),
+		TextureTriangles: grid[TextureTriangles](s.width, s.height), Resources: grid[ResourceType](s.width, s.height),
+		ResourceAmounts: grid[byte](s.width, s.height), Animals: grid[AnimalType](s.width, s.height),
+		Original: grid[domain.OriginalCell](s.width, s.height),
 	}
 	m.RawHeader = append([]byte(nil), s.b...)
 	for i := range s.layers {
@@ -93,10 +87,7 @@ func mapDataFromLayers(s swd) (*MapData, error) {
 			m.Original[y][x] = domain.OriginalCell{Texture: tex, Resource: rt, Animal: m.Animals[y][x], Strength: strength}
 		}
 	}
-	for player := 0; player < int(s.b[0x23]); player++ {
-		if player >= 7 {
-			break
-		}
+	for player := 0; player < int(s.b[0x23]) && player < 7; player++ {
 		pos := Point{X: int(binary.LittleEndian.Uint16(s.b[0x38+2*player:])), Y: int(binary.LittleEndian.Uint16(s.b[0x46+2*player:]))}
 		m.Starts = append(m.Starts, pos)
 	}
@@ -104,180 +95,31 @@ func mapDataFromLayers(s swd) (*MapData, error) {
 	return m, nil
 }
 
-func copyLayers(s swd) swd {
-	result := newEmptySWD(s.width, s.height)
-	copy(result.b, s.b)
-	for i := range s.layers {
-		copy(result.layers[i], s.layers[i])
-	}
-	return result
-}
-
-// ToLayers applies typed edits to a copy of native layers. Unedited bytes are
-// reproduced exactly. This bridge will be removed as legacy algorithms migrate.
+// ToLayers applies typed edits to native SWD layers, preserving unmodified bytes.
 func ToLayers(m *MapData) (swd, error) {
-	if m == nil || m.Width < 3 || m.Height < 3 {
-		return swd{}, fmt.Errorf("invalid model dimensions")
+	if err := validateMapGrids(m); err != nil {
+		return swd{}, err
 	}
-	if len(m.RawHeader) != 0 && (len(m.RawHeader) < swdHeaderSize || len(m.RawLayers[0]) != m.Width*m.Height) {
-		return swd{}, fmt.Errorf("invalid native source dimensions")
-	}
-	if len(m.Heights) != m.Height || len(m.Textures) != m.Height || len(m.Resources) != m.Height || len(m.Animals) != m.Height || len(m.TextureTriangles) != m.Height || len(m.ResourceAmounts) != m.Height {
-		return swd{}, fmt.Errorf("invalid grid height")
-	}
-	var s swd
-	if len(m.RawHeader) == 0 {
-		s = newEmptySWD(m.Width, m.Height)
-		initializeBlankSWD(s, len(m.Starts))
-	} else {
-		s = copyLayers(swd{b: m.RawHeader, layers: m.RawLayers, size: m.Width * m.Height, width: m.Width, height: m.Height})
-	}
+	s := prepareSWDBuffer(m)
 	terrainChanged := false
 	heightChanged := len(m.RawHeader) == 0
+
 	for y := 0; y < m.Height; y++ {
-		if len(m.Heights[y]) != m.Width || len(m.Textures[y]) != m.Width || len(m.Resources[y]) != m.Width || len(m.Animals[y]) != m.Width || len(m.TextureTriangles[y]) != m.Width || len(m.ResourceAmounts[y]) != m.Width {
-			return swd{}, fmt.Errorf("invalid grid width at row %d", y)
-		}
 		for x := 0; x < m.Width; x++ {
-			i := y*m.Width + x
-			if s.layer(0)[i] != m.Heights[y][x] {
-				heightChanged = true
+			tCh, hCh, err := syncCellToSWD(s, m, x, y)
+			if err != nil {
+				return swd{}, err
 			}
-			s.layer(0)[i] = m.Heights[y][x]
-			t := m.Textures[y][x]
-			pair := m.TextureTriangles[y][x]
-			switch {
-			case t != m.Original[y][x].Texture:
-				var upper, lower byte
-				switch t {
-				case TextureMeadow:
-					upper, lower = 8, 9
-				case TextureMountain:
-					upper, lower = 1, 11
-				case TextureRocky:
-					upper, lower = 4, 7
-				case TextureWater:
-					upper, lower = 5, 5
-				default:
-					return swd{}, fmt.Errorf("unsupported edited texture at %d,%d", x, y)
-				}
-				pair = TextureTriangles{Upper: upper, Lower: lower}
-			}
-			if pair.Upper != s.layer(1)[i] || pair.Lower != s.layer(2)[i] {
-				s.layer(1)[i], s.layer(2)[i] = pair.Upper, pair.Lower
-				terrainChanged = true
-				switch t {
-				case TextureWater:
-					s.layer(8)[i] = 0x78
-				case TextureMeadow:
-					s.layer(8)[i] = 4
-				case TextureMountain:
-					s.layer(8)[i] = 5
-				case TextureRocky:
-					s.layer(8)[i] = 4
-				}
-			}
-			s.layer(6)[i] = byte(m.Animals[y][x])
-			kind := m.Resources[y][x]
-			if kind == m.Original[y][x].Resource && m.ResourceAmounts[y][x] == m.Original[y][x].Strength {
-				continue
-			}
-			// Validate new/modified resources before serializing native encodings.
-			actualTexture := textureAt(s.layer(1)[i], s.layer(2)[i])
-			if kind >= ResourceCoal && kind <= ResourceGranite && actualTexture != TextureMountain {
-				return swd{}, fmt.Errorf("mine at %d,%d requires mountain terrain", x, y)
-			}
-			if kind == ResourceFish && actualTexture != TextureWater {
-				return swd{}, fmt.Errorf("fish at %d,%d requires water terrain", x, y)
-			}
-			if kind >= ResourceSurfaceStone1 && kind <= ResourceTree8 && actualTexture == TextureWater {
-				return swd{}, fmt.Errorf("surface resource at %d,%d cannot be on water", x, y)
-			}
-			if kind != ResourceNone && s.layer(5)[i] == headquartersType {
-				return swd{}, fmt.Errorf("resource at %d,%d overlaps headquarters", x, y)
-			}
-			// Clear only previously typed resource elements, not unrelated objects.
-			old := m.Original[y][x].Resource
-			if old >= ResourceCoal && old <= ResourceUndergroundWater {
-				s.layer(11)[i] = 0
-			}
-			if old >= ResourceSurfaceStone1 && old <= ResourceTree8 {
-				s.layer(4)[i], s.layer(5)[i] = 0, 0
-			}
-			switch {
-			case kind == ResourceNone: // leave unrelated raw layer data intact
-			case kind == ResourceCoal:
-				s.layer(11)[i] = 0x40 | (m.ResourceAmounts[y][x] & 7)
-			case kind == ResourceIron:
-				s.layer(11)[i] = 0x48 | (m.ResourceAmounts[y][x] & 7)
-			case kind == ResourceGold:
-				s.layer(11)[i] = 0x50 | (m.ResourceAmounts[y][x] & 7)
-			case kind == ResourceGranite:
-				s.layer(11)[i] = 0x58 | (m.ResourceAmounts[y][x] & 7)
-			case kind == ResourceFish:
-				s.layer(11)[i] = 0x80 | (m.ResourceAmounts[y][x] & 7)
-			case kind == ResourceUndergroundWater:
-				s.layer(11)[i] = 0x21
-			case kind >= ResourceSurfaceStone1 && kind <= ResourceSurfaceStone6:
-				s.layer(4)[i], s.layer(5)[i] = byte(kind-ResourceSurfaceStone1+1), 0xcc
-			case kind >= ResourceTree1 && kind <= ResourceTree8:
-				s.layer(4)[i], s.layer(5)[i] = 0x30+byte(kind-ResourceTree1), 0xc4
-			default:
-				return swd{}, fmt.Errorf("unsupported resource at %d,%d", x, y)
-			}
+			terrainChanged = terrainChanged || tCh
+			heightChanged = heightChanged || hCh
 		}
 	}
-	if len(m.Starts) != len(m.OriginalStarts) {
-		return swd{}, fmt.Errorf("wrong number of headquarters")
-	}
-	changedStart := false
-	for i, p := range m.Starts {
-		if p != m.OriginalStarts[i] {
-			changedStart = true
-		}
-		if err := m.CheckCoordinates(p.X, p.Y); err != nil {
-			return swd{}, err
-		}
-	}
-	if changedStart {
-		// Object markers and header positions move together.
-		for i := range s.layer(5) {
-			if s.layer(5)[i] == headquartersType {
-				s.layer(4)[i], s.layer(5)[i] = 0, 0
-			}
-		}
-		for p, at := range m.Starts {
-			i := at.Y*m.Width + at.X
-			if s.isWater(i) || isMountainTexture(s.layer(1)[i]&63) || isMountainTexture(s.layer(2)[i]&63) {
-				return swd{}, fmt.Errorf("start %d on unsuitable terrain", p+1)
-			}
-			s.layer(4)[i], s.layer(5)[i], s.layer(8)[i] = byte(p), headquartersType, 4
-			binary.LittleEndian.PutUint16(s.b[0x38+2*p:], uint16(at.X))
-			binary.LittleEndian.PutUint16(s.b[0x46+2*p:], uint16(at.Y))
-		}
+	changedStart, err := syncStartsToSWD(s, m)
+	if err != nil {
+		return swd{}, err
 	}
 	if heightChanged {
-		// Gouraud layer records illumination. Without this an elevated ring
-		// appears flat despite its varied height values.
-		for y := 0; y < m.Height; y++ {
-			for x := 0; x < m.Width; x++ {
-				at := y*m.Width + x
-				h := func(xx, yy int) int {
-					if xx < 0 || yy < 0 || xx >= m.Width || yy >= m.Height {
-						return int(m.Heights[y][x])
-					}
-					return int(m.Heights[yy][xx])
-				}
-				shade := 64 + 4*(h(x-1, y)-h(x+1, y)) + 3*(h(x, y-1)-h(x, y+1))
-				if shade < 0 {
-					shade = 0
-				}
-				if shade > 128 {
-					shade = 128
-				}
-				s.layer(12)[at] = byte(shade)
-			}
-		}
+		computeGouraudShading(s, m)
 	}
 	if terrainChanged {
 		if err := s.rebuildAreasSized(); err != nil {
@@ -289,13 +131,182 @@ func ToLayers(m *MapData) (swd, error) {
 			return swd{}, err
 		}
 	}
-	if err := s.validate(); err != nil {
-		return swd{}, err
-	}
-	return s, nil
+	return s, s.validate()
 }
 
-// ToSWD produces an SWD only on demand, directly from the editable model.
+func validateMapGrids(m *MapData) error {
+	if m == nil || m.Width < 3 || m.Height < 3 {
+		return fmt.Errorf("invalid model dimensions")
+	}
+	if len(m.RawHeader) != 0 && (len(m.RawHeader) < swdHeaderSize || len(m.RawLayers[0]) != m.Width*m.Height) {
+		return fmt.Errorf("invalid native source dimensions")
+	}
+	if len(m.Heights) != m.Height || len(m.Textures) != m.Height || len(m.Resources) != m.Height || len(m.Animals) != m.Height || len(m.TextureTriangles) != m.Height || len(m.ResourceAmounts) != m.Height {
+		return fmt.Errorf("invalid grid height")
+	}
+	for y := 0; y < m.Height; y++ {
+		if len(m.Heights[y]) != m.Width || len(m.Textures[y]) != m.Width || len(m.Resources[y]) != m.Width || len(m.Animals[y]) != m.Width || len(m.TextureTriangles[y]) != m.Width || len(m.ResourceAmounts[y]) != m.Width {
+			return fmt.Errorf("invalid grid width at row %d", y)
+		}
+	}
+	return nil
+}
+
+func prepareSWDBuffer(m *MapData) swd {
+	if len(m.RawHeader) == 0 {
+		s := newEmptySWD(m.Width, m.Height)
+		initializeBlankSWD(s, len(m.Starts))
+		return s
+	}
+	s := newEmptySWD(m.Width, m.Height)
+	copy(s.b, m.RawHeader)
+	for i := range s.layers {
+		copy(s.layers[i], m.RawLayers[i])
+	}
+	return s
+}
+
+func syncCellToSWD(s swd, m *MapData, x, y int) (terrainChanged, heightChanged bool, err error) {
+	i := y*m.Width + x
+	if s.layer(0)[i] != m.Heights[y][x] {
+		heightChanged = true
+	}
+	s.layer(0)[i] = m.Heights[y][x]
+	t := m.Textures[y][x]
+	pair := m.TextureTriangles[y][x]
+	if t != m.Original[y][x].Texture {
+		switch t {
+		case TextureMeadow:
+			pair = TextureTriangles{Upper: 8, Lower: 9}
+		case TextureMountain:
+			pair = TextureTriangles{Upper: 1, Lower: 11}
+		case TextureRocky:
+			pair = TextureTriangles{Upper: 4, Lower: 7}
+		case TextureWater:
+			pair = TextureTriangles{Upper: 5, Lower: 5}
+		default:
+			return false, false, fmt.Errorf("unsupported edited texture at %d,%d", x, y)
+		}
+	}
+	if pair.Upper != s.layer(1)[i] || pair.Lower != s.layer(2)[i] {
+		s.layer(1)[i], s.layer(2)[i] = pair.Upper, pair.Lower
+		terrainChanged = true
+		switch t {
+		case TextureWater:
+			s.layer(8)[i] = 0x78
+		case TextureMountain:
+			s.layer(8)[i] = 5
+		default:
+			s.layer(8)[i] = 4
+		}
+	}
+	s.layer(6)[i] = byte(m.Animals[y][x])
+
+	kind := m.Resources[y][x]
+	if kind == m.Original[y][x].Resource && m.ResourceAmounts[y][x] == m.Original[y][x].Strength {
+		return terrainChanged, heightChanged, nil
+	}
+	if err := writeResourceToSWD(s, m, x, y, i, kind); err != nil {
+		return false, false, err
+	}
+	return terrainChanged, heightChanged, nil
+}
+
+func writeResourceToSWD(s swd, m *MapData, x, y, i int, kind ResourceType) error {
+	actualTexture := textureAt(s.layer(1)[i], s.layer(2)[i])
+	if kind.IsOre() && actualTexture != TextureMountain {
+		return fmt.Errorf("mine at %d,%d requires mountain terrain", x, y)
+	}
+	if kind == ResourceFish && actualTexture != TextureWater {
+		return fmt.Errorf("fish at %d,%d requires water terrain", x, y)
+	}
+	if (kind.IsSurfaceStone() || kind.IsTree()) && actualTexture == TextureWater {
+		return fmt.Errorf("surface resource at %d,%d cannot be on water", x, y)
+	}
+	if kind != ResourceNone && s.layer(5)[i] == headquartersType {
+		return fmt.Errorf("resource at %d,%d overlaps headquarters", x, y)
+	}
+	old := m.Original[y][x].Resource
+	if old.IsOre() || old == ResourceFish || old == ResourceUndergroundWater {
+		s.layer(11)[i] = 0
+	}
+	if old.IsSurfaceStone() || old.IsTree() {
+		s.layer(4)[i], s.layer(5)[i] = 0, 0
+	}
+	amt := m.ResourceAmounts[y][x] & 7
+	switch {
+	case kind == ResourceNone:
+	case kind == ResourceCoal:
+		s.layer(11)[i] = 0x40 | amt
+	case kind == ResourceIron:
+		s.layer(11)[i] = 0x48 | amt
+	case kind == ResourceGold:
+		s.layer(11)[i] = 0x50 | amt
+	case kind == ResourceGranite:
+		s.layer(11)[i] = 0x58 | amt
+	case kind == ResourceFish:
+		s.layer(11)[i] = 0x80 | amt
+	case kind == ResourceUndergroundWater:
+		s.layer(11)[i] = 0x21
+	case kind.IsSurfaceStone():
+		s.layer(4)[i], s.layer(5)[i] = byte(kind-ResourceSurfaceStone1+1), 0xcc
+	case kind.IsTree():
+		s.layer(4)[i], s.layer(5)[i] = 0x30+byte(kind-ResourceTree1), 0xc4
+	default:
+		return fmt.Errorf("unsupported resource at %d,%d", x, y)
+	}
+	return nil
+}
+
+func syncStartsToSWD(s swd, m *MapData) (bool, error) {
+	if len(m.Starts) != len(m.OriginalStarts) {
+		return false, fmt.Errorf("wrong number of headquarters")
+	}
+	changed := false
+	for i, p := range m.Starts {
+		if p != m.OriginalStarts[i] {
+			changed = true
+		}
+		if err := m.CheckCoordinates(p.X, p.Y); err != nil {
+			return false, err
+		}
+	}
+	if !changed {
+		return false, nil
+	}
+	for i := range s.layer(5) {
+		if s.layer(5)[i] == headquartersType {
+			s.layer(4)[i], s.layer(5)[i] = 0, 0
+		}
+	}
+	for p, at := range m.Starts {
+		i := at.Y*m.Width + at.X
+		if s.isWater(i) || isMountainTexture(s.layer(1)[i]&63) || isMountainTexture(s.layer(2)[i]&63) {
+			return false, fmt.Errorf("start %d on unsuitable terrain", p+1)
+		}
+		s.layer(4)[i], s.layer(5)[i], s.layer(8)[i] = byte(p), headquartersType, 4
+		binary.LittleEndian.PutUint16(s.b[0x38+2*p:], uint16(at.X))
+		binary.LittleEndian.PutUint16(s.b[0x46+2*p:], uint16(at.Y))
+	}
+	return true, nil
+}
+
+func computeGouraudShading(s swd, m *MapData) {
+	for y := 0; y < m.Height; y++ {
+		for x := 0; x < m.Width; x++ {
+			h := func(xx, yy int) int {
+				if !m.InBounds(xx, yy) {
+					return int(m.Heights[y][x])
+				}
+				return int(m.Heights[yy][xx])
+			}
+			shade := max(0, min(128, 64+4*(h(x-1, y)-h(x+1, y))+3*(h(x, y-1)-h(x, y+1))))
+			s.layer(12)[y*m.Width+x] = byte(shade)
+		}
+	}
+}
+
+// ToSWD produces SWD bytes directly from the editable domain model.
 func ToSWD(m *MapData) ([]byte, error) {
 	layers, err := ToLayers(m)
 	if err != nil {
@@ -304,7 +315,6 @@ func ToSWD(m *MapData) ([]byte, error) {
 	return encodeSWD(layers)
 }
 
-// initializeBlankSWD creates native metadata only at export time.
 func initializeBlankSWD(s swd, players int) {
 	copy(s.b[:10], "WORLD_V1.0")
 	copy(s.b[0x0a:0x1e], "Settlers Go Map")

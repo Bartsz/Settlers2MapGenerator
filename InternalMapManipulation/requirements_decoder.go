@@ -13,7 +13,7 @@ func decodeMapRequirements(payload []byte) (MapRequirements, error) {
 	if err := json.Unmarshal(payload, &wire); err != nil {
 		return MapRequirements{}, fmt.Errorf("invalid map requirements: %w", err)
 	}
-	defaultSize := defaultDiameter
+	defaultSize := domain.DefaultDiameter
 	if wire.Sym == 2 || wire.Sym == 4 {
 		defaultSize = 108
 	}

@@ -71,7 +71,9 @@ func (req MapRequirements) Validate() error {
 		name string
 		r    ResourceRequirements
 	}{
-		{"coal", req.CoalRequirements}, {"iron", req.IronRequirements}, {"gold", req.GoldRequirements}, {"granite", req.GraniteRequirements}, {"surface stone", req.SurfaceStoneRequirements}, {"empty mountains", req.EmptyMountainRequirements}, {"forest", req.ForestRequirements}, {"animals", req.AnimalRequirements},
+		{"coal", req.CoalRequirements}, {"iron", req.IronRequirements}, {"gold", req.GoldRequirements},
+		{"granite", req.GraniteRequirements}, {"surface stone", req.SurfaceStoneRequirements},
+		{"empty mountains", req.EmptyMountainRequirements}, {"forest", req.ForestRequirements}, {"animals", req.AnimalRequirements},
 	}
 	for _, entry := range rs {
 		r := entry.r
@@ -81,20 +83,15 @@ func (req MapRequirements) Validate() error {
 		if r.ResourceRegionsPerUser < 0 || r.ResourceRegionsPerUser > 40 {
 			return fmt.Errorf("%s: regions per player must be 0..40", entry.name)
 		}
-	}
-	if req.ForestRequirements.TilesPerUser > 0 && req.ForestRequirements.ResourceRegionsPerUser == 0 {
-		return fmt.Errorf("forest tiles require at least one cluster")
+		if r.TilesPerUser > 0 && r.ResourceRegionsPerUser == 0 {
+			return fmt.Errorf("%s tiles require at least one cluster", entry.name)
+		}
+		if r.TilesPerUser > 0 && r.TilesPerUser < r.ResourceRegionsPerUser {
+			return fmt.Errorf("%s has more clusters than tiles", entry.name)
+		}
 	}
 	if req.LakeRequirements.ResourceRegionsPerUser < 0 || req.LakeRequirements.ResourceRegionsPerUser > 10 || req.LakeRequirements.MinTilesPerRegion < 1 || req.LakeRequirements.MinTilesPerRegion > 120 {
 		return fmt.Errorf("lakes must have 0..10 regions of 1..120 tiles")
-	}
-	for _, r := range rs {
-		if r.r.TilesPerUser > 0 && r.r.ResourceRegionsPerUser == 0 {
-			return fmt.Errorf("%s tiles require at least one cluster", r.name)
-		}
-		if r.r.TilesPerUser > 0 && r.r.TilesPerUser < r.r.ResourceRegionsPerUser {
-			return fmt.Errorf("%s has more clusters than tiles", r.name)
-		}
 	}
 	if req.LakeRequirements.ResourceRegionsPerUser > 0 && req.LakeRequirements.TilesPerUser != req.LakeRequirements.ResourceRegionsPerUser*req.LakeRequirements.MinTilesPerRegion {
 		return fmt.Errorf("inconsistent lake tile count")
@@ -113,10 +110,6 @@ func (req MapRequirements) Validate() error {
 		}
 	}
 	return nil
-}
-
-func (req MapRequirements) Totals() []int {
-	return []int{req.CoalRequirements.TilesPerUser, req.IronRequirements.TilesPerUser, req.GoldRequirements.TilesPerUser, req.GraniteRequirements.TilesPerUser, req.SurfaceStoneRequirements.TilesPerUser}
 }
 
 // LegacyMapRequest is the public JSON DTO for existing projects and UI clients.

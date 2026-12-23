@@ -1,8 +1,11 @@
 package domainmodel
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+)
 
-// Point uses the native map's Cartesian (x, y) coordinate space.
+// Point uses the native SWD odd-r (x, y) coordinate space.
 type Point struct{ X, Y int }
 
 // TextureType classifies an entire cell for terrain design. SWD encodes two
@@ -46,6 +49,10 @@ const (
 	ResourceTree8
 )
 
+func (r ResourceType) IsOre() bool          { return r >= ResourceCoal && r <= ResourceGranite }
+func (r ResourceType) IsSurfaceStone() bool { return r >= ResourceSurfaceStone1 && r <= ResourceSurfaceStone6 }
+func (r ResourceType) IsTree() bool         { return r >= ResourceTree1 && r <= ResourceTree8 }
+
 type AnimalType byte
 
 const (
@@ -68,8 +75,7 @@ type OriginalCell struct {
 	Strength byte
 }
 
-// MapData is the editable domain model. [y][x] is used consistently, and SWD
-// byte codes are contained in swd_codec.go and the adapters below.
+// MapData is the editable domain model indexed [y][x] in Settlers II odd-r layout.
 // Unmodified metadata, textures, objects and extra SWD layers are retained
 // losslessly so editing one property cannot destroy unrelated map information.
 type MapData struct {
@@ -96,11 +102,44 @@ func grid[T any](width, height int) [][]T {
 	return result
 }
 
-func (m *MapData) CheckCoordinates(x, y int) error {
-	if x < 0 || y < 0 || x >= m.Width || y >= m.Height {
-		return fmt.Errorf("coordinate (%d,%d) outside %dx%d map", x, y, m.Width, m.Height)
+// NewMapData constructs only a logical map without any SWD header or blocks.
+func NewMapData(width, height, players int) (*MapData, error) {
+	if width < 3 || height < 3 || width > 2048 || height > 2048 {
+		return nil, fmt.Errorf("invalid map size %dx%d", width, height)
 	}
-	return nil
+	if players < 1 || players > 7 {
+		return nil, fmt.Errorf("expected 1..7 players")
+	}
+	m := &MapData{
+		Width: width, Height: height,
+		Heights: grid[byte](width, height), Textures: grid[TextureType](width, height),
+		TextureTriangles: grid[TextureTriangles](width, height), Resources: grid[ResourceType](width, height),
+		ResourceAmounts: grid[byte](width, height), Animals: grid[AnimalType](width, height),
+		Original: grid[OriginalCell](width, height),
+		Starts:   make([]Point, players), OriginalStarts: make([]Point, players),
+	}
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			m.Heights[y][x] = 1
+			m.Textures[y][x] = TextureMeadow
+			m.TextureTriangles[y][x] = TextureTriangles{8, 9}
+			m.Original[y][x] = OriginalCell{Texture: TextureMeadow}
+		}
+	}
+	taken := make(map[Point]bool, players)
+	for p := 0; p < players; p++ {
+		angle := 2 * math.Pi * float64(p) / float64(players)
+		x := max(1, min(width-2, int(math.Round(float64(width-1)/2+float64(width)/3*math.Cos(angle)))))
+		y := max(1, min(height-2, int(math.Round(float64(height-1)/2+float64(height)/3*math.Sin(angle)))))
+		loc := Point{x, y}
+		if taken[loc] {
+			return nil, fmt.Errorf("map too small for distinct HQ positions")
+		}
+		taken[loc] = true
+		m.Starts[p] = loc
+		m.OriginalStarts[p] = Point{-1, -1}
+	}
+	return m, nil
 }
 
 func (m *MapData) InBounds(x, y int) bool {
@@ -110,6 +149,13 @@ func (m *MapData) InBounds(x, y int) bool {
 func (m *MapData) InBoundsHex(h Hex) bool {
 	p := h.ToOddR()
 	return m.InBounds(p.X, p.Y)
+}
+
+func (m *MapData) CheckCoordinates(x, y int) error {
+	if !m.InBounds(x, y) {
+		return fmt.Errorf("coordinate (%d,%d) outside %dx%d map", x, y, m.Width, m.Height)
+	}
+	return nil
 }
 
 func (m *MapData) SetTexture(x, y int, t TextureType) error {
@@ -136,21 +182,16 @@ func (m *MapData) SetResource(x, y int, r ResourceType) error {
 		return fmt.Errorf("unknown resource %d", r)
 	}
 	m.Resources[y][x] = r
-	if r >= ResourceCoal && r <= ResourceGranite {
+	if r.IsOre() {
 		m.ResourceAmounts[y][x] = 7
-	}
-	if r >= ResourceSurfaceStone1 && r <= ResourceSurfaceStone6 {
+	} else if r.IsSurfaceStone() {
 		m.ResourceAmounts[y][x] = byte(r - ResourceSurfaceStone1 + 1)
 	}
 	return nil
 }
 
-// MergeResource applies an odd-sized, centre-anchored shape atomically. Existing
-// resources are protected from accidental replacement; false cells are ignored.
+// MergeResource applies an odd-sized, centre-anchored mask atomically.
 func (m *MapData) MergeResource(r ResourceType, mask [][]bool, origin Point) error {
-	if r == ResourceNone || r > ResourceTree8 {
-		return fmt.Errorf("invalid resource shape type %d", r)
-	}
 	if len(mask) == 0 || len(mask)%2 == 0 || len(mask[0]) != len(mask) {
 		return fmt.Errorf("resource shape must be an odd square")
 	}
@@ -160,87 +201,57 @@ func (m *MapData) MergeResource(r ResourceType, mask [][]bool, origin Point) err
 		}
 	}
 	radius := len(mask) / 2
-	var positions []Point
+	positions := make([]Point, 0)
 	for y, row := range mask {
 		for x, on := range row {
-			if !on {
-				continue
+			if on {
+				positions = append(positions, Point{origin.X + x - radius, origin.Y + y - radius})
 			}
-			pos := Point{origin.X + x - radius, origin.Y + y - radius}
-			if err := m.CheckCoordinates(pos.X, pos.Y); err != nil {
-				return err
-			}
-			if m.Resources[pos.Y][pos.X] != ResourceNone && m.Resources[pos.Y][pos.X] != ResourceUndergroundWater {
-				return fmt.Errorf("resource collision at (%d,%d)", pos.X, pos.Y)
-			}
-			isWater := m.Textures[pos.Y][pos.X] == TextureWater
-			if (r == ResourceFish) != isWater {
-				return fmt.Errorf("resource %d incompatible with water at (%d,%d)", r, pos.X, pos.Y)
-			}
-			if r >= ResourceCoal && r <= ResourceGranite && m.Textures[pos.Y][pos.X] != TextureMountain {
-				return fmt.Errorf("mining resource needs mountain at (%d,%d)", pos.X, pos.Y)
-			}
-			i := pos.Y*m.Width + pos.X
-			if m.Animals[pos.Y][pos.X] != AnimalNone || len(m.RawLayers[5]) > i && m.RawLayers[5][i] != 0 {
-				return fmt.Errorf("occupied resource tile (%d,%d)", pos.X, pos.Y)
-			}
-			if r >= ResourceCoal && r <= ResourceGranite {
-				for _, hq := range m.Starts {
-					if OddRHexDist(pos, hq) < 4 {
-						return fmt.Errorf("mine too close to headquarters (%d,%d)", pos.X, pos.Y)
-					}
-				}
-			}
-			positions = append(positions, pos)
 		}
 	}
-	for _, p := range positions {
-		if err := m.SetResource(p.X, p.Y, r); err != nil {
-			return err
-		}
-	}
-	return nil
+	return m.mergeResourcePoints(r, positions)
 }
 
 // MergeResourceHex atomically writes a HexMask of resources centred at origin.
 func (m *MapData) MergeResourceHex(r ResourceType, mask HexMask, origin Hex) error {
-	if r == ResourceNone || r > ResourceTree8 {
-		return fmt.Errorf("invalid resource shape type %d", r)
-	}
 	if mask.Len() == 0 {
 		return fmt.Errorf("empty hex resource mask")
 	}
-	positions := make([]Point, 0, mask.Len())
-	for _, o := range mask.Offsets {
-		pos := origin.Add(o).ToOddR()
+	return m.mergeResourcePoints(r, mask.PointsAt(origin))
+}
+
+func (m *MapData) mergeResourcePoints(r ResourceType, positions []Point) error {
+	if r == ResourceNone || r > ResourceTree8 {
+		return fmt.Errorf("invalid resource shape type %d", r)
+	}
+	for _, pos := range positions {
 		if err := m.CheckCoordinates(pos.X, pos.Y); err != nil {
 			return err
 		}
-		if m.Resources[pos.Y][pos.X] != ResourceNone && m.Resources[pos.Y][pos.X] != ResourceUndergroundWater {
+		if existing := m.Resources[pos.Y][pos.X]; existing != ResourceNone && existing != ResourceUndergroundWater {
 			return fmt.Errorf("resource collision at (%d,%d)", pos.X, pos.Y)
 		}
 		isWater := m.Textures[pos.Y][pos.X] == TextureWater
 		if (r == ResourceFish) != isWater {
 			return fmt.Errorf("resource %d incompatible with water at (%d,%d)", r, pos.X, pos.Y)
 		}
-		if r >= ResourceCoal && r <= ResourceGranite && m.Textures[pos.Y][pos.X] != TextureMountain {
+		if r.IsOre() && m.Textures[pos.Y][pos.X] != TextureMountain {
 			return fmt.Errorf("mining resource needs mountain at (%d,%d)", pos.X, pos.Y)
 		}
 		i := pos.Y*m.Width + pos.X
 		if m.Animals[pos.Y][pos.X] != AnimalNone || len(m.RawLayers[5]) > i && m.RawLayers[5][i] != 0 {
 			return fmt.Errorf("occupied resource tile (%d,%d)", pos.X, pos.Y)
 		}
-		if r >= ResourceCoal && r <= ResourceGranite {
+		if r.IsOre() {
 			for _, hq := range m.Starts {
 				if OddRHexDist(pos, hq) < 4 {
 					return fmt.Errorf("mine too close to headquarters (%d,%d)", pos.X, pos.Y)
 				}
 			}
 		}
-		positions = append(positions, pos)
 	}
-	for _, p := range positions {
-		if err := m.SetResource(p.X, p.Y, r); err != nil {
+	for _, pos := range positions {
+		if err := m.SetResource(pos.X, pos.Y, r); err != nil {
 			return err
 		}
 	}

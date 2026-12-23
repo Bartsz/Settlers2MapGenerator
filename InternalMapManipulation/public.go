@@ -1,6 +1,11 @@
 package internalmapmanipulation
 
-// Snapshot is the immutable result used by API and CLI.
+import domain "settlers2-final-go/DomainModel"
+
+// NewMapData is an alias for the domain-only constructor.
+func NewMapData(width, height, players int) (*MapData, error) {
+	return domain.NewMapData(width, height, players)
+}
 
 func Generate(payload []byte) (Snapshot, error) {
 	req, err := decodeMapRequirements(payload)

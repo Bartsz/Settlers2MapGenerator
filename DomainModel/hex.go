@@ -30,6 +30,7 @@ var HexDirs = [6]Hex{
 func (h Hex) S() int            { return -h.Q - h.R }
 func (h Hex) Add(o Hex) Hex     { return Hex{Q: h.Q + o.Q, R: h.R + o.R} }
 func (h Hex) Sub(o Hex) Hex     { return Hex{Q: h.Q - o.Q, R: h.R - o.R} }
+func (h Hex) Less(o Hex) bool   { return h.R < o.R || (h.R == o.R && h.Q < o.Q) }
 func (h Hex) Neighbors() [6]Hex { return [6]Hex{h.Add(HexDirs[0]), h.Add(HexDirs[1]), h.Add(HexDirs[2]), h.Add(HexDirs[3]), h.Add(HexDirs[4]), h.Add(HexDirs[5])} }
 
 // HexFromOddR converts a Settlers II SWD odd-r offset coordinate (x, y) to axial Hex.

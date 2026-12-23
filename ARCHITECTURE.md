@@ -71,7 +71,7 @@ The legacy API field `rotateResourceMasks` is deliberately ignored, regardless o
 
 The codec writes a **2352-byte header**, followed by 14 blocks each containing a 16-byte descriptor and `width × height` payload bytes, and a final `0xff` end marker. Both the header (`0x1e`, `0x20`, `0x92c`, `0x92e`) and block descriptors encode the selected dimensions. Player HQ positions and relevant object markers are serialized together, and `rebuildAreasSized` rebuilds land/water area descriptors (up to 250 separate bodies) when terrain changes.
 
-Relevant implementation files: `swd_codec.go`, `swd_codec_type.go`, `swd_validation.go`, `swd_areas.go`, `swd_compatibility.go`, `model_adapter.go`. Reference: https://settlers2.net/documentation/world-map-file-format-wldswd/ . External compatibility with The Settlers II: 10th Anniversary editor has not been verified in this environment.
+Relevant implementation files: `swd_codec.go`, `model_adapter.go`. Reference: https://settlers2.net/documentation/world-map-file-format-wldswd/ . External compatibility with The Settlers II: 10th Anniversary editor has not been verified in this environment.
 
 `API/server.go` serves `GET /` and `GET /static/` alongside `POST /api/map`, `POST /api/download` and `POST /api/save-and-run` (with a 1 MiB request body limit, loopback-only `Host` enforcement, and same-origin `Origin` checks). `Save and Run` writes an atomic replacement under the host machine's Downloads directory, then attempts OS-associated opening of `.swd`; a launch failure is reported to the client. The browser cannot choose an arbitrary server filesystem path. `InternalMapManipulation/cli.go` provides an optional CLI exporter (`-out <file.swd>`) using the same `Generate` pipeline.
 
