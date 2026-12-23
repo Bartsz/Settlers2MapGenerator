@@ -45,7 +45,7 @@ func TestSelectedStartRadiusAndAngularSpread(t *testing.T) {
 				cpx, cpy := dm.HexToPixel(center)
 				px, py := dm.OddRToPixel(p)
 				r := math.Hypot(px-cpx, py-cpy)
-				target := float64(dm.CircularRadius(m.Width)) * float64(percent) / 100
+				target := float64(dm.CircularRadius(m.Width, m.Height)) * float64(percent) / 100
 				if math.Abs(r-target) > 1.2 {
 					t.Fatalf("radius %.2f expected %.2f, HQ %v", r, target, p)
 				}

@@ -77,12 +77,18 @@ function applyDefaultSettings(cfg = DEFAULT_SETTINGS) {
   });
 }
 
+const CIRCULAR_OUTER_MARGIN = 4;
+
 function hexDimensionsFor(d, sym) {
   if ([3, 5, 6].includes(sym)) {
-    return [d, 2 * Math.ceil(((d - 1) / 2) / HEX_Y) + 1];
+    const s = d + 2 * CIRCULAR_OUTER_MARGIN;
+    return [s, s];
   }
-  const halfH = Math.round(d / (2 * HEX_Y));
-  return [d, sym === 4 ? 2 * halfH + 1 : 2 * halfH];
+  return [d, sym === 4 ? d - 1 : d];
+}
+
+function circularRadiusFor(w, h) {
+  return Math.floor(Math.min((w - 1) / 2 - CIRCULAR_OUTER_MARGIN, ((h - 1) / 2 - CIRCULAR_OUTER_MARGIN) * HEX_Y));
 }
 
 function syncSymmetryLimits() {
@@ -116,8 +122,8 @@ function updateDiameterLabel() {
   const [w, h] = hexDimensionsFor(d, sym);
   $('diameterValue').textContent = d;
   $('diameterHint').textContent = [3, 5, 6].includes(sym)
-    ? `SWD ${w}×${h} (hex-proportioned). Circular playable hex disk with outer mountains.`
-    : `SWD ${w}×${h} (hex-proportioned ~1:1). Fully usable hex-mirrored rectangle.`;
+    ? `SWD ${w}×${h} (square). Circular playable hex disk (radius ${circularRadiusFor(w, h)}) with outer mountains.`
+    : `SWD ${w}×${h}. Fully usable hex-mirrored map.`;
 }
 
 function params() {
@@ -363,7 +369,7 @@ function draw(m) {
   const ctx = $('map').getContext('2d');
   const hex = useHexProjection();
   const pixels = ctx.createImageData(MAP_PIXELS, MAP_PIXELS);
-  const rgb = [[128, 180, 78], [52, 124, 50], [154, 202, 92], [24, 74, 35], [120, 124, 131], [38, 124, 186], [166, 143, 102]];
+  const rgb = [[128, 180, 78], [52, 124, 50], [154, 202, 92], [24, 74, 35], [120, 124, 131], [38, 124, 186], [166, 143, 102], [234, 242, 248]];
   const view = $('viewMode').value, overlay = m.deposits || [];
   const cols = depositColors.map(c => [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)]);
   const bg = view === 'resources' ? [26, 36, 42] : [96, 100, 106];
@@ -405,7 +411,7 @@ function drawOverlays(ctx, m, hex) {
     }
   } else {
     const cx = (proj.w - 1) / 2, cy = (proj.h - 1) / 2;
-    const cpx = cx + 0.5 * (cy & 1), cpy = cy * HEX_Y, radius = (proj.w - 1) / 2;
+    const cpx = cx + 0.5 * (cy & 1), cpy = cy * HEX_Y, radius = circularRadiusFor(proj.w, proj.h);
     const [scx, scy] = physHexToScreen(cpx, cpy, hex);
     for (let i = 0; i < sym; i++) {
       const a = (i + 0.5) * Math.PI * 2 / sym;

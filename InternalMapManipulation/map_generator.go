@@ -59,11 +59,18 @@ func unifiedGenerateOnce(req MapRequirements, includeSWD bool) (Snapshot, error)
 	if err != nil {
 		return Snapshot{}, err
 	}
+	center := domain.MapCenterHex(width, height)
+	outerMountainLimit := domain.CircularRadius(width, height) + domain.CircularMountainBorderWidth
+	outerMountainLimitSq := outerMountainLimit * outerMountainLimit
 	for y := 0; y < height; y++ {
 		for x := 0; x < width; x++ {
 			m.Heights[y][x] = byte(req.LandLevel)
 			if !playablePoint(x, y, width, height, req.MapSymmetry) {
-				m.Textures[y][x] = domain.TextureMountain
+				if domain.HexRadiusSq(domain.HexFromOddR(x, y), center) <= outerMountainLimitSq {
+					m.Textures[y][x] = domain.TextureMountain
+				} else {
+					m.Textures[y][x] = domain.TextureSnow
+				}
 			}
 		}
 	}
@@ -427,7 +434,7 @@ func (g *genContext) finalize(includeSWD bool) (Snapshot, error) {
 func (g *genContext) choosePlacement(mask HexMask, allowed func(Hex) bool, accept func(Hex) bool) (Hex, error) {
 	center := domain.MapCenterHex(g.width, g.height)
 	cpx, cpy := domain.HexToPixel(center)
-	maxRadius := float64(domain.CircularRadius(g.width))
+	maxRadius := float64(domain.CircularRadius(g.width, g.height))
 	totalCells := g.width * g.height
 
 	for trial := 0; trial < 300+totalCells; trial++ {
@@ -493,7 +500,7 @@ func chooseOriginHex(req MapRequirements, width, height int, rng *rand.Rand) Hex
 	round := req.MapSymmetry != 2 && req.MapSymmetry != 4
 	center := domain.MapCenterHex(width, height)
 	cpx, cpy := domain.HexToPixel(center)
-	maxRadius := float64(domain.CircularRadius(width))
+	maxRadius := float64(domain.CircularRadius(width, height))
 
 	for attempt := 0; attempt < 5000; attempt++ {
 		var h Hex
@@ -573,6 +580,8 @@ func makeDomainPreview(m *domain.MapData, stats symmetryStats, clusters []compac
 				tiles[i] = 4
 			case domain.TextureRocky:
 				tiles[i] = 6
+			case domain.TextureSnow:
+				tiles[i] = 7
 			default:
 				if r.IsTree() {
 					tiles[i] = 2

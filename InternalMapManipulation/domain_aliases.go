@@ -6,6 +6,7 @@ type Point = domain.Point
 type Hex = domain.Hex
 type HexMask = domain.HexMask
 type TextureType = domain.TextureType
+type SWDTexture = domain.SWDTexture
 type TextureTriangles = domain.TextureTriangles
 type ResourceType = domain.ResourceType
 type AnimalType = domain.AnimalType
@@ -18,6 +19,7 @@ const (
 	TextureMountain          = domain.TextureMountain
 	TextureRocky             = domain.TextureRocky
 	TextureWater             = domain.TextureWater
+	TextureSnow              = domain.TextureSnow
 	TextureMixed             = domain.TextureMixed
 	TextureOther             = domain.TextureOther
 	ResourceNone             = domain.ResourceNone

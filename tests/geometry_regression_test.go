@@ -55,8 +55,8 @@ func TestDynamicSizeAndTerrainModes(t *testing.T) {
 				}
 			}
 			if players == 3 || players == 5 || players == 6 {
-				if m.Textures[0][0] != dm.TextureMountain || int(m.Heights[0][0]) <= 1 {
-					t.Fatal("missing raised outer mountains")
+				if m.Textures[0][0] != dm.TextureSnow || int(m.Heights[0][0]) <= 1 {
+					t.Fatal("missing raised outer snow border")
 				}
 			}
 			source := m.Starts[0]
@@ -129,7 +129,7 @@ func TestExactHexSymmetryCopiesFullCells(t *testing.T) {
 				t.Fatal(err)
 			}
 			center := dm.MapCenterHex(m.Width, m.Height)
-			r := dm.CircularRadius(m.Width)
+			r := dm.CircularRadius(m.Width, m.Height)
 			inSector0 := func(x, y int) bool {
 				if players == 2 {
 					return x >= m.Width/2
@@ -218,6 +218,62 @@ func TestExtremeSizesWithLightConfiguration(t *testing.T) {
 					t.Fatalf("requested size not encoded: got %dx%d want %dx%d", m.Width, m.Height, wantW, wantH)
 				}
 			})
+		}
+	}
+}
+
+func TestSquareSWDDimensionsPreventRightStrip(t *testing.T) {
+	for _, players := range []int{2, 3, 4, 5, 6} {
+		size := 108
+		if players == 3 || players == 5 || players == 6 {
+			size = 109
+		}
+		w, h := dm.MapDimensions(size, players)
+		if w < h {
+			t.Fatalf("%dp: width %d < height %d would leave an unused right-hand strip", players, w, h)
+		}
+		if players == 3 || players == 5 || players == 6 {
+			if w != h {
+				t.Fatalf("%dp: expected square SWD, got %dx%d", players, w, h)
+			}
+			center := dm.MapCenterHex(w, h)
+			r := dm.CircularRadius(w, h)
+			if r <= 0 {
+				t.Fatalf("%dp: invalid circular radius %d", players, r)
+			}
+			minX, maxX, minY, maxY := w, -1, h, -1
+			for dq := -r; dq <= r; dq++ {
+				for dr := -r; dr <= r; dr++ {
+					cand := center.Add(dm.Hex{Q: dq, R: dr})
+					if dm.HexRadiusSq(cand, center) > r*r {
+						continue
+					}
+					p := cand.ToOddR()
+					if p.X < 0 || p.X >= w || p.Y < 0 || p.Y >= h {
+						t.Fatalf("%dp: disk hex %v -> %v outside %dx%d", players, cand, p, w, h)
+					}
+					if p.X < minX {
+						minX = p.X
+					}
+					if p.X > maxX {
+						maxX = p.X
+					}
+					if p.Y < minY {
+						minY = p.Y
+					}
+					if p.Y > maxY {
+						maxY = p.Y
+					}
+				}
+			}
+			leftMargin, rightMargin := minX, w-1-maxX
+			if leftMargin != rightMargin {
+				t.Fatalf("%dp: asymmetric horizontal margins: left=%d right=%d", players, leftMargin, rightMargin)
+			}
+			topMargin, bottomMargin := minY, h-1-maxY
+			if topMargin != bottomMargin || topMargin < dm.CircularOuterMarginRows {
+				t.Fatalf("%dp: unexpected vertical margins: top=%d bottom=%d (want >= %d)", players, topMargin, bottomMargin, dm.CircularOuterMarginRows)
+			}
 		}
 	}
 }

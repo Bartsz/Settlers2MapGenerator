@@ -65,7 +65,7 @@ func RaiseOuterMountains(m *domain.MapData, players, landLevel int, seed int64) 
 		return
 	}
 	center := domain.MapCenterHex(m.Width, m.Height)
-	radius := float64(domain.CircularRadius(m.Width))
+	radius := float64(domain.CircularRadius(m.Width, m.Height))
 	for y := 0; y < m.Height; y++ {
 		for x := 0; x < m.Width; x++ {
 			h := domain.HexFromOddR(x, y)

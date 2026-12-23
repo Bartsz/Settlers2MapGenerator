@@ -8,17 +8,30 @@ import (
 )
 
 func textureAt(a, b byte) TextureType {
-	a, b = a&63, b&63
-	if (a == 4 || a == 7) && (b == 4 || b == 7) {
+	a, b = a&domain.SWDTextureIDMask, b&domain.SWDTextureIDMask
+	isRocky := func(v byte) bool {
+		return v == byte(domain.SWDTextureDesert1) || v == byte(domain.SWDTextureDesert2)
+	}
+	if isRocky(a) && isRocky(b) {
 		return TextureRocky
 	}
-	if a == 5 && b == 5 {
+	if a == byte(domain.SWDTextureWater) && b == byte(domain.SWDTextureWater) {
 		return TextureWater
+	}
+	if a == byte(domain.SWDTextureSnow) && b == byte(domain.SWDTextureSnow) {
+		return TextureSnow
 	}
 	if isMountainTexture(a) && isMountainTexture(b) {
 		return TextureMountain
 	}
-	isGreen := func(v byte) bool { return v == 0 || v == 8 || v == 9 || v == 10 || v == 14 || v == 15 }
+	isGreen := func(v byte) bool {
+		switch domain.SWDTexture(v) {
+		case domain.SWDTextureSavannah, domain.SWDTextureMeadow1, domain.SWDTextureMeadow2, domain.SWDTextureMeadow3, domain.SWDTextureSteppe, domain.SWDTextureFlowerMeadow:
+			return true
+		default:
+			return false
+		}
+	}
 	if isGreen(a) && isGreen(b) {
 		return TextureMeadow
 	}
@@ -177,13 +190,15 @@ func syncCellToSWD(s swd, m *MapData, x, y int) (terrainChanged, heightChanged b
 	if t != m.Original[y][x].Texture {
 		switch t {
 		case TextureMeadow:
-			pair = TextureTriangles{Upper: 8, Lower: 9}
+			pair = TextureTriangles{Upper: byte(domain.SWDTextureMeadow1), Lower: byte(domain.SWDTextureMeadow2)}
 		case TextureMountain:
-			pair = TextureTriangles{Upper: 1, Lower: 11}
+			pair = TextureTriangles{Upper: byte(domain.SWDTextureMountain1), Lower: byte(domain.SWDTextureMountain2)}
 		case TextureRocky:
-			pair = TextureTriangles{Upper: 4, Lower: 7}
+			pair = TextureTriangles{Upper: byte(domain.SWDTextureDesert1), Lower: byte(domain.SWDTextureDesert2)}
 		case TextureWater:
-			pair = TextureTriangles{Upper: 5, Lower: 5}
+			pair = TextureTriangles{Upper: byte(domain.SWDTextureWater), Lower: byte(domain.SWDTextureWater)}
+		case TextureSnow:
+			pair = TextureTriangles{Upper: byte(domain.SWDTextureSnow), Lower: byte(domain.SWDTextureSnow)}
 		default:
 			return false, false, fmt.Errorf("unsupported edited texture at %d,%d", x, y)
 		}
@@ -192,7 +207,7 @@ func syncCellToSWD(s swd, m *MapData, x, y int) (terrainChanged, heightChanged b
 		s.layer(1)[i], s.layer(2)[i] = pair.Upper, pair.Lower
 		terrainChanged = true
 		switch t {
-		case TextureWater:
+		case TextureWater, TextureSnow:
 			s.layer(8)[i] = 0x78
 		case TextureMountain:
 			s.layer(8)[i] = 5

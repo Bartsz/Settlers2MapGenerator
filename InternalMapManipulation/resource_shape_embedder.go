@@ -15,7 +15,7 @@ func playableHex(h Hex, width, height, players int) bool {
 		return true
 	}
 	center := domain.MapCenterHex(width, height)
-	r := domain.CircularRadius(width)
+	r := domain.CircularRadius(width, height)
 	return domain.HexRadiusSq(h, center) <= r*r
 }
 

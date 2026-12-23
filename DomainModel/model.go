@@ -8,6 +8,43 @@ import (
 // Point uses the native SWD odd-r (x, y) coordinate space.
 type Point struct{ X, Y int }
 
+// SWDTexture represents raw Settlers II WLD/SWD triangle texture IDs
+// (lower 6 bits of layers 1 and 2). Reference:
+// https://settlers2.net/documentation/world-map-file-format-wldswd/
+type SWDTexture byte
+
+const (
+	SWDTextureSavannah        SWDTexture = 0x00 // 0: Savannah (buildable)
+	SWDTextureMountain1       SWDTexture = 0x01 // 1: Mountain 1 (mineable)
+	SWDTextureSnow            SWDTexture = 0x02 // 2: Snow (impassable)
+	SWDTextureSwamp           SWDTexture = 0x03 // 3: Swamp (impassable)
+	SWDTextureDesert1         SWDTexture = 0x04 // 4: Desert 1 (roads/flags)
+	SWDTextureWater           SWDTexture = 0x05 // 5: Water (navigable)
+	SWDTextureWaterShallow    SWDTexture = 0x06 // 6: Water (non-navigable)
+	SWDTextureDesert2         SWDTexture = 0x07 // 7: Desert 2 (roads/flags)
+	SWDTextureMeadow1         SWDTexture = 0x08 // 8: Meadow 1 (buildable)
+	SWDTextureMeadow2         SWDTexture = 0x09 // 9: Meadow 2 (buildable)
+	SWDTextureMeadow3         SWDTexture = 0x0A // 10: Meadow 3 (buildable)
+	SWDTextureMountain2       SWDTexture = 0x0B // 11: Mountain 2 (mineable)
+	SWDTextureMountain3       SWDTexture = 0x0C // 12: Mountain 3 (mineable)
+	SWDTextureMountain4       SWDTexture = 0x0D // 13: Mountain 4 (mineable)
+	SWDTextureSteppe          SWDTexture = 0x0E // 14: Steppe (buildable)
+	SWDTextureFlowerMeadow    SWDTexture = 0x0F // 15: Flower meadow (buildable)
+	SWDTextureLava1           SWDTexture = 0x10 // 16: Lava 1 (impassable)
+	SWDTextureMagenta         SWDTexture = 0x11 // 17: Unused/magenta editor slot
+	SWDTextureMountainMeadow  SWDTexture = 0x12 // 18: Mountain meadow (buildable)
+	SWDTextureWaterImpassable SWDTexture = 0x13 // 19: Water (impassable)
+	SWDTextureLava2           SWDTexture = 0x14 // 20: Lava 2 (impassable)
+	SWDTextureLava3           SWDTexture = 0x15 // 21: Lava 3 (impassable)
+	SWDTextureLava4           SWDTexture = 0x16 // 22: Lava 4 (impassable)
+	SWDTextureMountainAlt     SWDTexture = 0x22 // 34: Alternate mountain
+)
+
+const (
+	SWDTextureIDMask     byte = 0x3F
+	SWDTextureHarborFlag byte = 0x40
+)
+
 // TextureType classifies an entire cell for terrain design. SWD encodes two
 // separate triangles per cell; TextureTriangles retains their exact values.
 type TextureType uint8
@@ -17,6 +54,7 @@ const (
 	TextureMountain
 	TextureRocky // buildable road/desert texture for surface stones
 	TextureWater
+	TextureSnow
 	TextureMixed
 	TextureOther
 )

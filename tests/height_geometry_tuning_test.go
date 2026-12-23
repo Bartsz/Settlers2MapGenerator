@@ -21,16 +21,28 @@ func TestRoundRasterCircleAndMountainHeights(t *testing.T) {
 				t.Fatal(err)
 			}
 			center := dm.MapCenterHex(m.Width, m.Height)
-			radius := float64(dm.CircularRadius(m.Width))
+			radiusInt := dm.CircularRadius(m.Width, m.Height)
+			radius := float64(radiusInt)
+			mountainRingLimit := radiusInt + dm.CircularMountainBorderWidth
 			innerMine := 0
+			outerMountainRing, outerSnow := 0, 0
 			for y := 0; y < m.Height; y++ {
 				for x := 0; x < m.Width; x++ {
 					h := dm.HexFromOddR(x, y)
-					r := math.Sqrt(float64(dm.HexRadiusSq(h, center)))
-					outside := dm.HexRadiusSq(h, center) > dm.CircularRadius(m.Width)*dm.CircularRadius(m.Width)
+					rSq := dm.HexRadiusSq(h, center)
+					r := math.Sqrt(float64(rSq))
+					outside := rSq > radiusInt*radiusInt
 					if outside {
-						if m.Textures[y][x] != dm.TextureMountain {
-							t.Fatalf("nonmountain outside hex circle %d,%d", x, y)
+						if rSq <= mountainRingLimit*mountainRingLimit {
+							if m.Textures[y][x] != dm.TextureMountain {
+								t.Fatalf("expected 2-hex mountain border outside hex circle at %d,%d, got %d", x, y, m.Textures[y][x])
+							}
+							outerMountainRing++
+						} else {
+							if m.Textures[y][x] != dm.TextureSnow {
+								t.Fatalf("expected snow beyond 2-hex mountain border at %d,%d, got %d", x, y, m.Textures[y][x])
+							}
+							outerSnow++
 						}
 						if r-radius >= 6 && (m.Heights[y][x] < 12 || m.Heights[y][x] > 20) {
 							t.Fatalf("outer height outside 12..20: %d at %d,%d", m.Heights[y][x], x, y)
@@ -59,6 +71,9 @@ func TestRoundRasterCircleAndMountainHeights(t *testing.T) {
 			}
 			if innerMine == 0 {
 				t.Fatal("no mine plateaus at height 6")
+			}
+			if outerMountainRing == 0 || outerSnow == 0 {
+				t.Fatalf("expected both outer mountain ring (%d) and outer snow (%d)", outerMountainRing, outerSnow)
 			}
 		})
 	}

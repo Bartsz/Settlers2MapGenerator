@@ -24,9 +24,19 @@ type swd struct {
 }
 
 func (s swd) layer(i int) []byte { return s.layers[i] }
-func (s swd) isWater(i int) bool { return s.layer(1)[i]&63 == 5 && s.layer(2)[i]&63 == 5 }
+func (s swd) isWater(i int) bool {
+	w := byte(domain.SWDTextureWater)
+	return s.layer(1)[i]&domain.SWDTextureIDMask == w && s.layer(2)[i]&domain.SWDTextureIDMask == w
+}
 
-func isMountainTexture(v byte) bool { return v == 1 || v == 11 || v == 12 || v == 13 || v == 34 }
+func isMountainTexture(v byte) bool {
+	switch domain.SWDTexture(v) {
+	case domain.SWDTextureMountain1, domain.SWDTextureMountain2, domain.SWDTextureMountain3, domain.SWDTextureMountain4, domain.SWDTextureMountainAlt:
+		return true
+	default:
+		return false
+	}
+}
 func fishByte(v byte) bool          { return (v >= 0x80 && v <= 0x87) || v == 0xf7 }
 
 func newEmptySWD(width, height int) swd {

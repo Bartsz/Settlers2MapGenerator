@@ -202,24 +202,35 @@ func (m HexMask) Prefix(count int) (HexMask, error) {
 	return HexMask{Offsets: out}, nil
 }
 
-// MapDimensions computes the physical SWD (width, height) for a given logical
-// horizontal diameter and player count so the hex grid has ~1:1 physical aspect ratio.
-//   - Circular maps (3/5/6p): odd width = diameter, odd height = 2*ceil(R/(sqrt(3)/2))+1.
-//   - 2-player maps: even width = diameter, even height ~ diameter/(sqrt(3)/2)
-//     so (x,y)->(W-1-x, H-1-y) is an exact 180-degree odd-r hex lattice automorphism.
-//   - 4-player maps: even width = diameter, odd height ~ diameter/(sqrt(3)/2)
-//     so horizontal and vertical mirrors preserve odd-r row parity and all 6 hex neighbours.
+// CircularOuterMarginRows is the minimum number of outer-border rows added
+// beyond the playable hex disk on both top and bottom of circular maps so the
+// playable circle is centered with a clean border on all four sides.
+const CircularOuterMarginRows = 4
+
+// CircularMountainBorderWidth is the thickness (in physical hex units) of the
+// mountain ring immediately outside the playable circular disk before the
+// outer snow terrain begins.
+const CircularMountainBorderWidth = 2
+
+// MapDimensions computes the SWD (width, height) for a given logical size and
+// player count without creating a taller-than-wide map (which causes an unused
+// right-hand strip in square-canvas Settlers II editors):
+//   - Circular maps (3/5/6p): odd square ((size + 2*CircularOuterMarginRows) x
+//     (size + 2*CircularOuterMarginRows)). The playable area is an exact
+//     physical hex disk centered with an outer mountain margin on all sides.
+//   - 2-player maps: even square (size x size) so (x,y)->(W-1-x, H-1-y) is an
+//     exact 180-degree odd-r hex lattice automorphism.
+//   - 4-player maps: even width = size, odd height = size - 1 so horizontal
+//     and vertical mirrors preserve odd-r row parity and all 6 hex neighbours.
 func MapDimensions(diameter, players int) (width, height int) {
 	if players == 3 || players == 5 || players == 6 {
-		r := float64(diameter-1) / 2
-		halfH := int(math.Ceil(r / Sqrt3Over2))
-		return diameter, 2*halfH + 1
+		s := diameter + 2*CircularOuterMarginRows
+		return s, s
 	}
-	halfH := int(math.Round(float64(diameter) / (2 * Sqrt3Over2)))
 	if players == 4 {
-		return diameter, 2*halfH + 1
+		return diameter, diameter - 1
 	}
-	return diameter, 2 * halfH
+	return diameter, diameter
 }
 
 // MapCenterHex returns the central axial Hex of a circular map with odd dimensions.
@@ -227,9 +238,13 @@ func MapCenterHex(width, height int) Hex {
 	return HexFromOddR((width-1)/2, (height-1)/2)
 }
 
-// CircularRadius returns the exact integer physical hex radius for circular maps.
-func CircularRadius(width int) int {
-	return (width - 1) / 2
+// CircularRadius returns the largest integer physical hex radius whose disk
+// around MapCenterHex fits within a width x height odd-r map while leaving at
+// least CircularOuterMarginRows of outer mountains on top and bottom.
+func CircularRadius(width, height int) int {
+	rx := float64((width-1)/2 - CircularOuterMarginRows)
+	ry := float64((height-1)/2-CircularOuterMarginRows) * Sqrt3Over2
+	return int(math.Floor(math.Min(rx, ry)))
 }
 
 // HexSextant partitions the entire hexagonal plane (except center itself, which
