@@ -12,12 +12,12 @@ import (
 //     cell-by-cell copy, zero rounding or repair).
 //   - 5 players rotates masks in physical hex space (CubeRound + frontier repair)
 //     and expands mining halos directly from each resolved rotated ore core.
-func ReplicateShapes(m *domain.MapData, placements []domain.ShapePlacement, scatter []Hex, players, miningExpansion int) error {
+func ReplicateShapes(m *domain.MapData, placements []domain.ShapePlacement, scatter []Hex, players, miningExpansion, innerDiameter int) error {
 	if players == 2 || players == 3 || players == 4 || players == 6 {
 		return replicateExactHex(m, players)
 	}
 	if players == 5 {
-		return replicateFivePlayerHex(m, placements, scatter, miningExpansion)
+		return replicateFivePlayerHex(m, placements, scatter, miningExpansion, innerDiameter)
 	}
 	return fmt.Errorf("unsupported player count %d", players)
 }
@@ -49,7 +49,7 @@ func replicateExactHex(m *domain.MapData, players int) error {
 	return nil
 }
 
-func replicateFivePlayerHex(m *domain.MapData, placements []domain.ShapePlacement, scatter []Hex, miningExpansion int) error {
+func replicateFivePlayerHex(m *domain.MapData, placements []domain.ShapePlacement, scatter []Hex, miningExpansion, innerDiameter int) error {
 	const players = 5
 	for player := 1; player < players; player++ {
 		reservedCore := make(map[Hex]bool)
@@ -59,9 +59,9 @@ func replicateFivePlayerHex(m *domain.MapData, placements []domain.ShapePlacemen
 				return err
 			}
 			if entry.Kind == domain.PlaceMine {
-				err = replicateFivePlayerMine(m, entry, rotatedCenter, player, miningExpansion, reservedCore)
+				err = replicateFivePlayerMine(m, entry, rotatedCenter, player, miningExpansion, innerDiameter, reservedCore)
 			} else {
-				err = replicateFivePlayerShape(m, entry, rotatedCenter, player, reservedCore)
+				err = replicateFivePlayerShape(m, entry, rotatedCenter, player, innerDiameter, reservedCore)
 			}
 			if err != nil {
 				return fmt.Errorf("player %d shape %d: %w", player+1, i+1, err)
@@ -74,9 +74,9 @@ func replicateFivePlayerHex(m *domain.MapData, placements []domain.ShapePlacemen
 	return nil
 }
 
-func replicateFivePlayerMine(m *domain.MapData, entry domain.ShapePlacement, rotatedCenter Hex, player, miningExpansion int, reservedCore map[Hex]bool) error {
+func replicateFivePlayerMine(m *domain.MapData, entry domain.ShapePlacement, rotatedCenter Hex, player, miningExpansion, innerDiameter int, reservedCore map[Hex]bool) error {
 	const players = 5
-	core, err := resolveRotatedHexMask(m, entry.Mask, entry.Center, player, players, func(h Hex) bool {
+	core, err := resolveRotatedHexMask(m, entry.Mask, entry.Center, player, players, innerDiameter, func(h Hex) bool {
 		p := h.ToOddR()
 		tex := m.Textures[p.Y][p.X]
 		return !reservedCore[h] && (tex == domain.TextureMeadow || tex == domain.TextureMountain) &&
@@ -89,7 +89,7 @@ func replicateFivePlayerMine(m *domain.MapData, entry domain.ShapePlacement, rot
 		reservedCore[h] = true
 	}
 	for _, h := range expandHexes(core, miningExpansion) {
-		if !inReplicaHexArea(m, h, player, players) || nearAnyHQHex(m, h, 3) {
+		if !inReplicaFeatureHexArea(m, h, player, players, innerDiameter) || nearAnyHQHex(m, h, 3) {
 			continue
 		}
 		p := h.ToOddR()
@@ -122,7 +122,7 @@ func replicateFivePlayerMine(m *domain.MapData, entry domain.ShapePlacement, rot
 	return nil
 }
 
-func replicateFivePlayerShape(m *domain.MapData, entry domain.ShapePlacement, rotatedCenter Hex, player int, reservedCore map[Hex]bool) error {
+func replicateFivePlayerShape(m *domain.MapData, entry domain.ShapePlacement, rotatedCenter Hex, player, innerDiameter int, reservedCore map[Hex]bool) error {
 	const players = 5
 	allowed := func(h Hex) bool {
 		if nearAnyHQHex(m, h, 3) {
@@ -154,7 +154,7 @@ func replicateFivePlayerShape(m *domain.MapData, entry domain.ShapePlacement, ro
 		}
 	}
 
-	hexes, err := resolveRotatedHexMask(m, entry.Mask, entry.Center, player, players, allowed)
+	hexes, err := resolveRotatedHexMask(m, entry.Mask, entry.Center, player, players, innerDiameter, allowed)
 	if err != nil {
 		return err
 	}
@@ -259,6 +259,10 @@ func inReplicaHexArea(m *domain.MapData, h Hex, k, players int) bool {
 	return playableHex(h, m.Width, m.Height, players) && ownerOfHex(h, players, m.Width, m.Height) == k
 }
 
+func inReplicaFeatureHexArea(m *domain.MapData, h Hex, k, players, innerDiameter int) bool {
+	return inReplicaHexArea(m, h, k, players) && !inInnerNoResourceHex(h, m.Width, m.Height, players, innerDiameter)
+}
+
 // nearestHexInRings searches concentric hex rings 1..maxRadius around center
 // and returns the first ring's best eligible hex (minimum score if provided,
 // otherwise canonical Hex.Less order).
@@ -289,7 +293,7 @@ func nearestHexInRings(center Hex, maxRadius int, accept func(Hex) bool, score f
 	return Hex{}, false
 }
 
-func resolveRotatedHexMask(m *domain.MapData, mask HexMask, from Hex, k, players int, allowed func(Hex) bool) ([]Hex, error) {
+func resolveRotatedHexMask(m *domain.MapData, mask HexMask, from Hex, k, players, innerDiameter int, allowed func(Hex) bool) ([]Hex, error) {
 	rotatedCenter, err := TransformHex(from, k, players, m.Width, m.Height)
 	if err != nil {
 		return nil, err
@@ -299,7 +303,7 @@ func resolveRotatedHexMask(m *domain.MapData, mask HexMask, from Hex, k, players
 		return nil, err
 	}
 	desired := rotatedMask.HexesAt(rotatedCenter)
-	valid := func(h Hex) bool { return inReplicaHexArea(m, h, k, players) && allowed(h) }
+	valid := func(h Hex) bool { return inReplicaFeatureHexArea(m, h, k, players, innerDiameter) && allowed(h) }
 
 	allValid := len(desired) == mask.Len()
 	used := make(map[Hex]bool, len(desired))

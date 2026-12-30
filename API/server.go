@@ -73,7 +73,11 @@ func NewHandler(static fs.FS) http.Handler {
 				_ = json.Unmarshal(data, &input)
 				wDim := binary.LittleEndian.Uint16(s.SWD[0x92c:])
 				hDim := binary.LittleEndian.Uint16(s.SWD[0x92e:])
-				name := fmt.Sprintf("Settlers_%d_%dp_%dx%d.swd", input.Seed, input.Sym, wDim, hDim)
+				hqCount := int(s.SWD[0x23])
+				name := fmt.Sprintf("Settlers_%d_%dp_%dx%d.swd", input.Seed, hqCount, wDim, hDim)
+				if input.Sym == 6 && hqCount != 6 {
+					name = fmt.Sprintf("Settlers_%d_%dp_sym6_%dx%d.swd", input.Seed, hqCount, wDim, hDim)
+				}
 				path, err := saveAndOpen(name, s.SWD)
 				if err != nil {
 					http.Error(w, err.Error(), 500)

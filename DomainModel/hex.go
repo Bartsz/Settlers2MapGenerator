@@ -238,6 +238,11 @@ func MapCenterHex(width, height int) Hex {
 	return HexFromOddR((width-1)/2, (height-1)/2)
 }
 
+// IsCircularSymmetry reports whether players uses a circular map layout (3, 5 or 6 players).
+func IsCircularSymmetry(players int) bool {
+	return players == 3 || players == 5 || players == 6
+}
+
 // CircularRadius returns the largest integer physical hex radius whose disk
 // around MapCenterHex fits within a width x height odd-r map while leaving at
 // least CircularOuterMarginRows of outer mountains on top and bottom.
@@ -245,6 +250,38 @@ func CircularRadius(width, height int) int {
 	rx := float64((width-1)/2 - CircularOuterMarginRows)
 	ry := float64((height-1)/2-CircularOuterMarginRows) * Sqrt3Over2
 	return int(math.Floor(math.Min(rx, ry)))
+}
+
+// MaxInnerNoResourceDiameter returns the maximum allowed inner resource-free
+// circle diameter in tiles (70% of the circular playable disk diameter) for
+// circular symmetries, or 0 for non-circular symmetries.
+func MaxInnerNoResourceDiameter(playableDiameter, players int) int {
+	if !IsCircularSymmetry(players) {
+		return 0
+	}
+	w, h := MapDimensions(playableDiameter, players)
+	return (2 * CircularRadius(w, h) * 70) / 100
+}
+
+// DefaultInnerNoResourceDiameter returns the default inner resource-free circle
+// diameter in tiles (10% of the circular playable disk diameter) for circular
+// symmetries, or 0 for non-circular symmetries.
+func DefaultInnerNoResourceDiameter(playableDiameter, players int) int {
+	if !IsCircularSymmetry(players) {
+		return 0
+	}
+	w, h := MapDimensions(playableDiameter, players)
+	return (2 * CircularRadius(w, h) * 10) / 100
+}
+
+// InInnerNoResourceCircle reports whether h lies inside the centered inner
+// exclusion disk of diameter innerDiameter (in physical hex tiles).
+// A diameter of 0 disables the exclusion zone.
+func InInnerNoResourceCircle(h, center Hex, innerDiameter int) bool {
+	if innerDiameter <= 0 {
+		return false
+	}
+	return 4*HexRadiusSq(h, center) <= innerDiameter*innerDiameter
 }
 
 // HexSextant partitions the entire hexagonal plane (except center itself, which

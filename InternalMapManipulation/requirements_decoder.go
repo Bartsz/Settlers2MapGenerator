@@ -18,12 +18,23 @@ func decodeMapRequirements(payload []byte) (MapRequirements, error) {
 		defaultSize = 108
 	}
 	req := MapRequirements{MapSize: defaultSize, PlayableDiameter: defaultSize, MapSymmetry: wire.Sym, Seed: wire.Seed, WoodsFillInRate: wire.Forest, MountainRate: wire.Mountain, LandLevel: 1, Variant: wire.Variant, VariantTypes: wire.VariantTypes}
+	if wire.HQCount != nil {
+		if *wire.HQCount <= 0 {
+			return req, fmt.Errorf("hqCount must be positive")
+		}
+		req.HQCount = *wire.HQCount
+	}
 	if wire.MapSize != nil {
 		req.MapSize = *wire.MapSize
 	}
 	if wire.Diameter != nil {
 		req.PlayableDiameter = *wire.Diameter
 		req.MapSize = *wire.Diameter
+	}
+	if wire.InnerNoResourceDiameter != nil {
+		if *wire.InnerNoResourceDiameter < 0 || domain.IsCircularSymmetry(req.MapSymmetry) {
+			req.InnerNoResourceDiameter = *wire.InnerNoResourceDiameter
+		}
 	}
 	// Rotation is always enabled for five players. Legacy rotateResourceMasks input is ignored.
 	req.StartRadiusPercent = 55

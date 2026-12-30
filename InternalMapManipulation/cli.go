@@ -16,8 +16,10 @@ import (
 // It uses exactly the same snapshot generator as the UI and HTTP exporter.
 func ExportFromCLI() error {
 	out := flag.String("out", "", "Sciezka do zapisu mapy SWD (wymagana w trybie CLI)")
-	players := flag.Int("players", 6, "Liczba graczy: 2-6")
+	players := flag.Int("players", 6, "Liczba graczy / symetria: 2-6")
+	hqCount := flag.Int("hq-count", 0, "Liczba HQ (dla symetrii 6 graczy: 2, 3 lub 6; 0 = tyle co -players)")
 	diameter := flag.Int("diameter", 109, "Rozmiar SWD: parzysty dla 2/4 graczy, nieparzysty dla 3/5/6")
+	innerNoResourceDiameter := flag.Int("inner-no-resource-diameter", 0, "Srednica wewnetrznego okregu bez zasobow w kafelkach (tylko dla 3/5/6 graczy, 0 = wylaczone)")
 	seed := flag.Int64("seed", 123456, "Ziarno generatora")
 	lakes := flag.Int("lakes", 3, "Liczba jezior na gracza: 0-10")
 	lakeSize := flag.Int("lake-size", 25, "Rozmiar jeziora (kafelki): 1-120")
@@ -43,13 +45,17 @@ func ExportFromCLI() error {
 	if *out == "" {
 		return fmt.Errorf("podaj -out nazwa.swd lub uruchom program bez argumentow, aby otworzyc edytor")
 	}
-	payload, err := json.Marshal(map[string]any{
-		"sym": *players, "diameter": *diameter, "seed": *seed, "lakes": *lakes, "lakeSize": *lakeSize, "landLevel": *landLevel,
+	reqObj := map[string]any{
+		"sym": *players, "diameter": *diameter, "innerNoResourceDiameter": *innerNoResourceDiameter, "seed": *seed, "lakes": *lakes, "lakeSize": *lakeSize, "landLevel": *landLevel,
 		"totals":             []int{*coal, *iron, *gold, *granite, *stone},
 		"groups":             []int{*coalGroups, *ironGroups, *goldGroups, *graniteGroups, *stoneGroups},
 		"surfaceStoneGroups": *stoneGroups, "animals": *animals, "animalGroups": *animalGroups, "forest": *forest,
 		"forestTiles": *forestTiles, "forestGroups": *forestGroups, "emptyMountainTiles": *emptyTiles, "emptyMountainGroups": *emptyGroups,
-	})
+	}
+	if *hqCount > 0 {
+		reqObj["hqCount"] = *hqCount
+	}
+	payload, err := json.Marshal(reqObj)
 	if err != nil {
 		return err
 	}

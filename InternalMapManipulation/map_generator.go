@@ -44,6 +44,7 @@ type genContext struct {
 	width       int
 	height      int
 	rng         *rand.Rand
+	protectedHQ []Hex
 	reserved    map[Hex]bool
 	placements  []domain.ShapePlacement
 	scattered   []Hex
@@ -55,7 +56,7 @@ func unifiedGenerateOnce(req MapRequirements, includeSWD bool) (Snapshot, error)
 		return Snapshot{}, err
 	}
 	width, height := domain.MapDimensions(req.PlayableDiameter, req.MapSymmetry)
-	m, err := NewMapData(width, height, req.MapSymmetry)
+	m, err := NewMapData(width, height, req.EffectiveHQCount())
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -97,14 +98,41 @@ func unifiedGenerateOnce(req MapRequirements, includeSWD bool) (Snapshot, error)
 			return Snapshot{}, err
 		}
 	}
-	if err := ReplicateShapes(g.m, g.placements, g.scattered, req.MapSymmetry, req.MiningTerrainExpansion); err != nil {
+	if err := ReplicateShapes(g.m, g.placements, g.scattered, req.MapSymmetry, req.MiningTerrainExpansion, g.effectiveInnerDiameter()); err != nil {
 		return Snapshot{}, err
 	}
 	return g.finalize(includeSWD)
 }
 
+func (g *genContext) effectiveInnerDiameter() int {
+	if !domain.IsCircularSymmetry(g.req.MapSymmetry) || g.req.InnerNoResourceDiameter <= 0 {
+		return 0
+	}
+	return g.req.InnerNoResourceDiameter
+}
+
+func (g *genContext) inInnerExcluded(h Hex) bool {
+	return inInnerNoResourceHex(h, g.width, g.height, g.req.MapSymmetry, g.effectiveInnerDiameter())
+}
+
 func (g *genContext) available(h Hex) bool {
-	if !playableHex(h, g.width, g.height, g.req.MapSymmetry) || !inMasterSectorHex(h, g.req.MapSymmetry, g.width, g.height) || nearAnyHQHex(g.m, h, 3) || g.reserved[h] {
+	if g.inInnerExcluded(h) {
+		return false
+	}
+	return g.availableForScatter(h)
+}
+
+func (g *genContext) nearProtectedHQ(h Hex, limit int) bool {
+	for _, at := range g.protectedHQ {
+		if domain.HexDist(h, at) <= limit {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *genContext) availableForScatter(h Hex) bool {
+	if !playableHex(h, g.width, g.height, g.req.MapSymmetry) || !inMasterSectorHex(h, g.req.MapSymmetry, g.width, g.height) || g.nearProtectedHQ(h, 3) || g.reserved[h] {
 		return false
 	}
 	p := h.ToOddR()
@@ -113,13 +141,22 @@ func (g *genContext) available(h Hex) bool {
 
 func (g *genContext) placeHeadquarters() error {
 	origin := chooseOriginHex(g.req, g.width, g.height, g.rng)
-	g.m.Starts = make([]Point, g.req.MapSymmetry)
+	g.protectedHQ = make([]Hex, g.req.MapSymmetry)
 	for k := 0; k < g.req.MapSymmetry; k++ {
 		hqHex, err := TransformHex(origin, k, g.req.MapSymmetry, g.width, g.height)
 		if err != nil {
 			return err
 		}
-		g.m.Starts[k] = hqHex.ToOddR()
+		g.protectedHQ[k] = hqHex
+	}
+	hqCount := g.req.EffectiveHQCount()
+	step := 1
+	if g.req.MapSymmetry == 6 {
+		step = 6 / hqCount
+	}
+	g.m.Starts = make([]Point, hqCount)
+	for i := 0; i < hqCount; i++ {
+		g.m.Starts[i] = g.protectedHQ[i*step].ToOddR()
 	}
 	return nil
 }
@@ -236,7 +273,7 @@ func (g *genContext) chooseDepositLocation(mask, footprint HexMask, isStone bool
 		return g.choosePlacement(footprint, g.available, nil)
 	}
 	return g.choosePlacement(footprint, func(h Hex) bool {
-		if !playableHex(h, g.width, g.height, g.req.MapSymmetry) || !inMasterSectorHex(h, g.req.MapSymmetry, g.width, g.height) || nearAnyHQHex(g.m, h, 3) {
+		if !playableHex(h, g.width, g.height, g.req.MapSymmetry) || !inMasterSectorHex(h, g.req.MapSymmetry, g.width, g.height) || g.inInnerExcluded(h) || g.nearProtectedHQ(h, 3) {
 			return false
 		}
 		p := h.ToOddR()
@@ -312,7 +349,7 @@ func (g *genContext) placeForests() error {
 	for y := 0; y < g.height; y++ {
 		for x := 0; x < g.width; x++ {
 			h := domain.HexFromOddR(x, y)
-			if g.available(h) && g.rng.Intn(100) < g.req.WoodsFillInRate {
+			if g.availableForScatter(h) && g.rng.Intn(100) < g.req.WoodsFillInRate {
 				g.scattered = append(g.scattered, h)
 				g.m.Resources[y][x] = domain.ResourceTree1 + domain.ResourceType(g.rng.Intn(8))
 				g.m.ResourceAmounts[y][x] = 1
@@ -372,8 +409,8 @@ func (g *genContext) findAnimalSite(mask HexMask, forestCells map[Hex]bool, cent
 		for _, h := range mask.HexesAt(at) {
 			p := h.ToOddR()
 			if !g.m.InBounds(p.X, p.Y) || !forestCells[h] || !playableHex(h, g.width, g.height, g.req.MapSymmetry) ||
-				!inMasterSectorHex(h, g.req.MapSymmetry, g.width, g.height) || g.m.Animals[p.Y][p.X] != domain.AnimalNone ||
-				!g.m.Resources[p.Y][p.X].IsTree() || nearAnyHQHex(g.m, h, 3) {
+				g.inInnerExcluded(h) || !inMasterSectorHex(h, g.req.MapSymmetry, g.width, g.height) || g.m.Animals[p.Y][p.X] != domain.AnimalNone ||
+				!g.m.Resources[p.Y][p.X].IsTree() || g.nearProtectedHQ(h, 3) {
 				valid = false
 				break
 			}
@@ -392,6 +429,9 @@ func (g *genContext) finalize(includeSWD bool) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	if err := validateParity(stats); err != nil {
+		return Snapshot{}, err
+	}
+	if err := validateInnerNoResourceZone(g.m, g.req.MapSymmetry, g.effectiveInnerDiameter()); err != nil {
 		return Snapshot{}, err
 	}
 	for _, p := range g.m.Starts {
@@ -424,7 +464,10 @@ func (g *genContext) finalize(includeSWD bool) (Snapshot, error) {
 	if err := validateParity(actual); err != nil {
 		return Snapshot{}, err
 	}
-	if err := validateStartingPositionsFromBytes(native, g.req.MapSymmetry); err != nil {
+	if err := validateInnerNoResourceZone(final, g.req.MapSymmetry, g.effectiveInnerDiameter()); err != nil {
+		return Snapshot{}, err
+	}
+	if err := validateStartingPositionsFromBytes(native, len(g.m.Starts)); err != nil {
 		return Snapshot{}, err
 	}
 	raw, err := json.Marshal(makeDomainPreview(final, actual, g.descriptors, g.req))
@@ -447,7 +490,12 @@ func (g *genContext) choosePlacement(mask HexMask, allowed func(Hex) bool, accep
 				}
 				h = domain.HexFromOddR(startX+g.rng.Intn(g.width-startX), startY+g.rng.Intn(g.height-startY))
 			} else {
-				radius := maxRadius * (.10 + g.rng.Float64()*.84)
+				minR := math.Max(maxRadius*.10, float64(g.effectiveInnerDiameter())/2.0)
+				maxR := maxRadius * .94
+				if maxR < minR {
+					maxR = maxRadius
+				}
+				radius := minR + g.rng.Float64()*math.Max(0, maxR-minR)
 				angle := (g.rng.Float64()*2 - 1) * .92 * math.Pi / float64(g.req.MapSymmetry)
 				h = domain.PixelToHex(cpx+radius*math.Cos(angle), cpy+radius*math.Sin(angle))
 			}
@@ -473,7 +521,7 @@ func (g *genContext) canPlaceMask(at Hex, mask HexMask, allowed func(Hex) bool) 
 		}
 		for player := 1; player < 5; player++ {
 			t, err := TransformHex(pos, player, 5, g.width, g.height)
-			if err != nil || !playableHex(t, g.width, g.height, 5) || ownerOfHex(t, 5, g.width, g.height) != player {
+			if err != nil || !playableHex(t, g.width, g.height, 5) || g.inInnerExcluded(t) || ownerOfHex(t, 5, g.width, g.height) != player {
 				return false
 			}
 		}
@@ -608,6 +656,36 @@ func makeDomainPreview(m *domain.MapData, stats symmetryStats, clusters []compac
 			}
 		}
 	}
+	innerDiameter := 0
+	if domain.IsCircularSymmetry(req.MapSymmetry) && req.InnerNoResourceDiameter > 0 {
+		innerDiameter = req.InnerNoResourceDiameter
+	}
 	report := map[string]any{"perPlayer": req.LakeRequirements.ResourceRegionsPerUser, "tilesPerLake": req.LakeRequirements.MinTilesPerRegion, "totalWaterPerPlayer": req.LakeRequirements.TilesPerUser, "fishPerPlayer": stats.Fish[0], "method": "native-hex-grid"}
-	return map[string]any{"width": m.Width, "height": m.Height, "tiles": tiles, "deposits": deposits, "hq": hq, "harbors": [][]int{}, "clusters": clusters, "symmetryReport": stats, "lakesReport": report, "circleRatio": 1.0, "issues": []string{}, "architecture": "domain-hex-odd-r-swd"}
+	return map[string]any{"width": m.Width, "height": m.Height, "tiles": tiles, "deposits": deposits, "hq": hq, "hqCount": len(m.Starts), "harbors": [][]int{}, "clusters": clusters, "symmetryReport": stats, "lakesReport": report, "innerNoResourceDiameter": innerDiameter, "circleRatio": 1.0, "issues": []string{}, "architecture": "domain-hex-odd-r-swd"}
+}
+
+func validateInnerNoResourceZone(m *domain.MapData, players, innerDiameter int) error {
+	if !domain.IsCircularSymmetry(players) || innerDiameter <= 0 {
+		return nil
+	}
+	center := domain.MapCenterHex(m.Width, m.Height)
+	for y := 0; y < m.Height; y++ {
+		for x := 0; x < m.Width; x++ {
+			h := domain.HexFromOddR(x, y)
+			if !domain.InInnerNoResourceCircle(h, center, innerDiameter) {
+				continue
+			}
+			if m.Textures[y][x] != domain.TextureMeadow {
+				return fmt.Errorf("disallowed terrain %d inside inner no-resource circle at (%d,%d)", m.Textures[y][x], x, y)
+			}
+			r := m.Resources[y][x]
+			if r != domain.ResourceNone && r != domain.ResourceUndergroundWater && !r.IsTree() {
+				return fmt.Errorf("disallowed resource %d inside inner no-resource circle at (%d,%d)", r, x, y)
+			}
+			if m.Animals[y][x] != domain.AnimalNone {
+				return fmt.Errorf("disallowed wildlife %d inside inner no-resource circle at (%d,%d)", m.Animals[y][x], x, y)
+			}
+		}
+	}
+	return nil
 }

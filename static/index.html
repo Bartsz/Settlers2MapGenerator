@@ -137,6 +137,36 @@
                         onclick="selectSymmetry(6)"
                         type="button"
                     >6</button></div>
+                <div
+                    id="hqCountSettings"
+                    class="hq-count-settings"
+                >
+                    <label>Headquarters (HQs)</label><input
+                        id="hqCount"
+                        type="hidden"
+                        value="6"
+                    />
+                    <div
+                        aria-label="Number of Headquarters"
+                        class="hq-buttons"
+                        role="group"
+                    ><button
+                            aria-pressed="false"
+                            data-hq="2"
+                            onclick="selectHQCount(2)"
+                            type="button"
+                        >2</button><button
+                            aria-pressed="false"
+                            data-hq="3"
+                            onclick="selectHQCount(3)"
+                            type="button"
+                        >3</button><button
+                            aria-pressed="true"
+                            data-hq="6"
+                            onclick="selectHQCount(6)"
+                            type="button"
+                        >6</button></div>
+                </div>
                 <label for="diameter">Playable Map Diameter: <output id="diameterValue">109</output> tiles</label><input
                     id="diameter"
                     max="129"
@@ -151,6 +181,26 @@
                     class="tiny"
                     id="diameterHint"
                 ></p>
+                <div
+                    id="innerCircleSettings"
+                    class="round-start-settings"
+                >
+                    <label for="innerNoResourceDiameter">Resource-Free Center Diameter: <output id="innerNoResourceDiameterValue">10</output> tiles</label>
+                    <input
+                        id="innerNoResourceDiameter"
+                        type="range"
+                        min="0"
+                        max="74"
+                        step="1"
+                        value="10"
+                        oninput="updateInnerCircleLabel()"
+                        onchange="refresh(true)"
+                    />
+                    <p
+                        class="tiny"
+                        id="innerCircleHint"
+                    ></p>
+                </div>
                 <div
                     id="roundStartSettings"
                     class="round-start-settings"

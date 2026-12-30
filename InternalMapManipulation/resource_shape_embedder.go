@@ -29,6 +29,13 @@ func playablePoint(x, y, width, height, players int) bool {
 	return playableHex(domain.HexFromOddR(x, y), width, height, players)
 }
 
+func inInnerNoResourceHex(h Hex, width, height, players, innerDiameter int) bool {
+	if !domain.IsCircularSymmetry(players) || innerDiameter <= 0 {
+		return false
+	}
+	return domain.InInnerNoResourceCircle(h, domain.MapCenterHex(width, height), innerDiameter)
+}
+
 func embedPoints(m *domain.MapData, pts []Point, allowed func(Point) bool, write func(Point) error) error {
 	if len(pts) == 0 {
 		return fmt.Errorf("empty placement footprint")

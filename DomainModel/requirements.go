@@ -19,7 +19,9 @@ type ResourceRequirements struct {
 type MapRequirements struct {
 	MapSize                   int // real physical SWD width and height; matches PlayableDiameter
 	PlayableDiameter          int
-	MapSymmetry               int // number of players, supported: 2..6
+	InnerNoResourceDiameter   int // circular-only (3/5/6p) inner resource-free circle diameter in tiles; 0 = disabled
+	MapSymmetry               int // number of symmetric sectors, supported: 2..6
+	HQCount                   int // number of player HQs (0 defaults to MapSymmetry; 6-sector symmetry supports 2, 3, or 6)
 	StartRadiusPercent        int // player HQ radius relative to map radius (10..90)
 	MiningTerrainExpansion    int // full hex rings of mountain texture beyond ore, 0..8
 	Seed                      int64
@@ -39,12 +41,29 @@ type MapRequirements struct {
 	VariantTypes              []int
 }
 
+// EffectiveHQCount returns the number of player headquarters to place on the map.
+func (req MapRequirements) EffectiveHQCount() int {
+	if req.MapSymmetry == 6 && req.HQCount != 0 {
+		return req.HQCount
+	}
+	return req.MapSymmetry
+}
+
 func (req MapRequirements) Validate() error {
 	if req.MapSize != req.PlayableDiameter {
 		return fmt.Errorf("physical SWD map size must equal selected map diameter")
 	}
 	if req.MapSymmetry < 2 || req.MapSymmetry > 6 {
 		return fmt.Errorf("number of players must be 2 to 6")
+	}
+	if req.HQCount != 0 {
+		if req.MapSymmetry == 6 {
+			if req.HQCount != 2 && req.HQCount != 3 && req.HQCount != 6 {
+				return fmt.Errorf("HQ count for 6-player symmetry must be 2, 3, or 6")
+			}
+		} else if req.HQCount != req.MapSymmetry {
+			return fmt.Errorf("HQ count must match symmetry (%d) for %d-player maps", req.MapSymmetry, req.MapSymmetry)
+		}
 	}
 	if req.PlayableDiameter < MinDiameter || req.PlayableDiameter > MaxDiameter {
 		return fmt.Errorf("map size must be %d..%d", MinDiameter, MaxDiameter)
@@ -54,6 +73,15 @@ func (req MapRequirements) Validate() error {
 	}
 	if (req.MapSymmetry == 3 || req.MapSymmetry == 5 || req.MapSymmetry == 6) && req.PlayableDiameter%2 != 1 {
 		return fmt.Errorf("three/five/six-player maps must have odd dimensions")
+	}
+	if req.InnerNoResourceDiameter < 0 {
+		return fmt.Errorf("inner no-resource diameter must be non-negative")
+	}
+	if IsCircularSymmetry(req.MapSymmetry) {
+		maxInner := MaxInnerNoResourceDiameter(req.PlayableDiameter, req.MapSymmetry)
+		if req.InnerNoResourceDiameter > maxInner {
+			return fmt.Errorf("inner no-resource diameter must be 0..%d", maxInner)
+		}
 	}
 	if req.StartRadiusPercent < 10 || req.StartRadiusPercent > 90 {
 		return fmt.Errorf("start radius must be 10..90 percent")
@@ -115,12 +143,14 @@ func (req MapRequirements) Validate() error {
 // LegacyMapRequest is the public JSON DTO for existing projects and UI clients.
 // The REST contract is kept independent of the validated MapRequirements.
 type LegacyMapRequest struct {
-	Seed                   int64 `json:"seed"`
-	StartRadiusPercent     *int  `json:"startRadiusPercent"`
-	MiningTerrainExpansion *int  `json:"miningTerrainExpansion"`
-	Sym                    int   `json:"sym"`
-	Diameter               *int  `json:"diameter"`
-	MapSize                *int  `json:"mapSize"`
+	Seed                    int64 `json:"seed"`
+	StartRadiusPercent      *int  `json:"startRadiusPercent"`
+	MiningTerrainExpansion  *int  `json:"miningTerrainExpansion"`
+	Sym                     int   `json:"sym"`
+	HQCount                 *int  `json:"hqCount"`
+	Diameter                *int  `json:"diameter"`
+	InnerNoResourceDiameter *int  `json:"innerNoResourceDiameter"`
+	MapSize                 *int  `json:"mapSize"`
 	Totals                 []int `json:"totals"`
 	Groups                 []int `json:"groups"`
 	SurfaceStoneGroups     *int  `json:"surfaceStoneGroups"`

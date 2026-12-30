@@ -1,6 +1,8 @@
 const DEFAULT_SETTINGS = {
   sym: 6,
+  hqCount: 6,
   diameter: 125,
+  innerNoResourceDiameter: 10,
   startRadiusPercent: 67,
   miningTerrainExpansion: 1,
   landLevel: 1,
@@ -63,7 +65,9 @@ function setSlider(id, outId, value) {
 
 function applyDefaultSettings(cfg = DEFAULT_SETTINGS) {
   $('sym').value = String(cfg.sym);
+  $('hqCount').value = String(cfg.hqCount ?? cfg.sym);
   $('diameter').value = String(cfg.diameter);
+  setSlider('innerNoResourceDiameter', 'innerNoResourceDiameterValue', cfg.innerNoResourceDiameter);
   setSlider('startRadiusPercent', 'startRadiusValue', cfg.startRadiusPercent);
   setSlider('miningTerrainExpansion', 'miningTerrainExpansionValue', cfg.miningTerrainExpansion);
   $('landLevel').value = String(cfg.landLevel);
@@ -91,6 +95,63 @@ function circularRadiusFor(w, h) {
   return Math.floor(Math.min((w - 1) / 2 - CIRCULAR_OUTER_MARGIN, ((h - 1) / 2 - CIRCULAR_OUTER_MARGIN) * HEX_Y));
 }
 
+function circularPlayableDiameterFor(d, sym) {
+  if (![3, 5, 6].includes(sym)) return 0;
+  const [w, h] = hexDimensionsFor(d, sym);
+  return 2 * circularRadiusFor(w, h);
+}
+
+function maxInnerNoResourceDiameterFor(d, sym) {
+  return Math.floor((circularPlayableDiameterFor(d, sym) * 70) / 100);
+}
+
+function syncInnerCircleBounds() {
+  const d = Number($('diameter').value), sym = Number($('sym').value);
+  const playableD = circularPlayableDiameterFor(d, sym);
+  if (playableD <= 0) return;
+  const slider = $('innerNoResourceDiameter');
+  const maxInner = maxInnerNoResourceDiameterFor(d, sym);
+  slider.min = 0;
+  slider.max = maxInner;
+  slider.step = 1;
+  const cur = Math.max(0, Math.min(maxInner, Number(slider.value) || 0));
+  slider.value = String(cur);
+  updateInnerCircleLabel();
+}
+
+function updateInnerCircleLabel() {
+  const d = Number($('diameter').value), sym = Number($('sym').value);
+  const playableD = circularPlayableDiameterFor(d, sym);
+  const maxInner = maxInnerNoResourceDiameterFor(d, sym);
+  const val = Number($('innerNoResourceDiameter').value) || 0;
+  $('innerNoResourceDiameterValue').textContent = val;
+  if (playableD <= 0) {
+    $('innerCircleHint').textContent = '';
+    return;
+  }
+  const pct = Math.round((val / playableD) * 100);
+  $('innerCircleHint').textContent = val === 0
+    ? `Disabled (0–${maxInner} tiles, up to 70% of playable circle).`
+    : `${pct}% of playable circle (${playableD} tiles; max ${maxInner}). Clusters stay outside; scattered trees may grow inside.`;
+}
+
+function syncHQCountButtons() {
+  const cur = Number($('hqCount').value);
+  const val = [2, 3, 6].includes(cur) ? cur : 6;
+  $('hqCount').value = String(val);
+  document.querySelectorAll('[data-hq]').forEach(b => {
+    const active = Number(b.dataset.hq) === val;
+    b.classList.toggle('selected', active);
+    b.setAttribute('aria-pressed', String(active));
+  });
+}
+
+function selectHQCount(n) {
+  $('hqCount').value = String(n);
+  syncHQCountButtons();
+  refresh();
+}
+
 function syncSymmetryLimits() {
   const sym = Number($('sym').value);
   const circular = [3, 5, 6].includes(sym);
@@ -103,6 +164,9 @@ function syncSymmetryLimits() {
     b.classList.toggle('selected', active);
     b.setAttribute('aria-pressed', String(active));
   });
+  $('hqCountSettings').hidden = sym !== 6;
+  syncHQCountButtons();
+  $('innerCircleSettings').hidden = !circular;
   $('roundStartSettings').hidden = !circular;
   $('projectionMode').disabled = false;
   const oldSize = Number(slider.value);
@@ -124,18 +188,22 @@ function updateDiameterLabel() {
   $('diameterHint').textContent = [3, 5, 6].includes(sym)
     ? `SWD ${w}×${h} (square). Circular playable hex disk (radius ${circularRadiusFor(w, h)}) with outer mountains.`
     : `SWD ${w}×${h}. Fully usable hex-mirrored map.`;
+  syncInnerCircleBounds();
 }
 
 function params() {
+  const sym = Number($('sym').value);
   return {
     seed: Number($('seed').value) || 0,
-    sym: Number($('sym').value),
+    sym,
+    hqCount: sym === 6 ? Number($('hqCount').value) : sym,
     water: 13,
     lakes: Number($('g6').value),
     lakeSize: Number($('t6').value),
     mountain: 23,
     forest: Number($('forest').value),
     diameter: Number($('diameter').value),
+    innerNoResourceDiameter: [3, 5, 6].includes(Number($('sym').value)) ? Number($('innerNoResourceDiameter').value) : 0,
     landLevel: Number($('landLevel').value),
     startRadiusPercent: Number($('startRadiusPercent').value),
     miningTerrainExpansion: Number($('miningTerrainExpansion').value),
@@ -428,6 +496,20 @@ function drawOverlays(ctx, m, hex) {
     }
     ctx.closePath();
     ctx.stroke();
+    const innerDiameter = m.innerNoResourceDiameter ?? Number($('innerNoResourceDiameter').value) ?? 0;
+    if (innerDiameter > 0) {
+      const innerRadius = innerDiameter / 2;
+      ctx.strokeStyle = '#9bd273';
+      ctx.setLineDash([4, 6]);
+      ctx.beginPath();
+      for (let j = 0; j <= 180; j++) {
+        const a = j * 2 * Math.PI / 180;
+        const [px, py] = physHexToScreen(cpx + innerRadius * Math.cos(a), cpy + innerRadius * Math.sin(a), hex);
+        if (j === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.stroke();
+    }
   }
   ctx.setLineDash([]);
   ctx.textAlign = 'center';
@@ -451,6 +533,7 @@ function renderStatsAndBalance(m) {
   $('stats').textContent =
     `Variant: ${current + 1} / ${variants.length} · Mining clusters: ${m.clusters.length} · ` +
     `Source sector: ${(m.symmetryReport?.templateSourceSector ?? 0) + 1} · SWD: ${m.width}×${m.height} · ` +
+    `HQs: ${(m.hq || []).length} · ` +
     `Area: ${sym === 2 || sym === 4 ? 'hex rectangle (~1:1)' : 'hex circle + outer mountains'} · ` +
     `Surface stone: ${stoneCount} clusters · Lakes: ${m.lakesReport?.perPlayer ?? '—'} × ${m.lakesReport?.tilesPerLake ?? '—'} tiles · ` +
     `Height: ${$('landLevel').value} · Projection: ${useHexProjection() ? 'hexagonal (Settlers II)' : 'raw SWD array'}`;
@@ -517,7 +600,10 @@ async function downloadSWD() {
   try {
     await ensureFreshPreview('Could not update preview — export cancelled');
     const blob = await generateSWDBlob(params());
-    saveBlob(blob, `Settlers_${$('seed').value}_${$('sym').value}p_${last.width}x${last.height}_D${$('diameter').value}_H${$('landLevel').value}.swd`);
+    const sym = Number($('sym').value);
+    const hq = sym === 6 ? Number($('hqCount').value) : sym;
+    const playerTag = sym === 6 && hq !== 6 ? `${hq}p_sym6` : `${sym}p`;
+    saveBlob(blob, `Settlers_${$('seed').value}_${playerTag}_${last.width}x${last.height}_D${$('diameter').value}_H${$('landLevel').value}.swd`);
     $('status').textContent = 'SWD saved from the displayed preview.';
   } catch (e) {
     showGenerationError('Export error: ' + e.message);
@@ -547,9 +633,11 @@ async function loadProject(e) {
     const p = obj.settings, d = DEFAULT_SETTINGS, dr = d.resources;
     $('seed').value = p.seed ?? d.seed;
     $('sym').value = p.sym ?? d.sym;
+    $('hqCount').value = String([2, 3, 6].includes(Number(p.hqCount)) ? Number(p.hqCount) : 6);
     $('diameter').value = p.diameter || ([3, 5, 6].includes(Number(p.sym)) ? 109 : 108);
     $('landLevel').value = [1, 40, 100].includes(Number(p.landLevel)) ? Number(p.landLevel) : d.landLevel;
     setSlider('forest', 'forestv', p.forest ?? d.forest);
+    setSlider('innerNoResourceDiameter', 'innerNoResourceDiameterValue', p.innerNoResourceDiameter ?? 0);
     setSlider('startRadiusPercent', 'startRadiusValue', p.startRadiusPercent ?? d.startRadiusPercent);
     setSlider('miningTerrainExpansion', 'miningTerrainExpansionValue', p.miningTerrainExpansion ?? d.miningTerrainExpansion);
     syncSymmetryLimits();
